@@ -1,0 +1,6 @@
+{
+  "name": "نظام متابعة انصراف الطلاب المباشر",
+  "description": "تطبيق ويب خفيف ومباشر لإعلانات انصراف الطلاب لأولياء الأمور مع لوحة تحكم مخصصة لإدارة المدرسة في الوقت الفعلي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
