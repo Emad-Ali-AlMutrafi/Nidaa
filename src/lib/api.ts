@@ -342,11 +342,65 @@ export async function loginStaff(
   email: string,
   password: string
 ): Promise<{ success: boolean; user?: StaffUser; error?: string }> {
+  const normalizedEmail = email.trim().toLowerCase();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    try {
+      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
+        email: normalizedEmail,
+        password,
+      });
+
+      if (authError || !authData.user || !authData.session) {
+        return { success: false, error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' };
+      }
+
+      // Fetch the role and active state from public.profiles table
+      const { data: profile, error: profError } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('user_id', authData.user.id)
+        .maybeSingle();
+
+      if (profError || !profile) {
+        return {
+          success: false,
+          error: 'لم يتم العثور على ملف تعريف معتمد لهذا الحساب في قاعدة البيانات. تأكد من ربط حسابك في جدول profiles.',
+        };
+      }
+
+      if (!profile.is_active) {
+        await supabase.auth.signOut().catch(() => {});
+        return {
+          success: false,
+          error: 'تم تعطيل هذا الحساب من قِبل إدارة المدرسة، يرجى مراجعة المشرف الإداري.',
+        };
+      }
+
+      const staffUser: StaffUser = {
+        id: profile.user_id,
+        name: profile.full_name,
+        role: profile.role,
+        email: authData.user.email || normalizedEmail,
+        must_change_password: Boolean(profile.must_change_password),
+        is_active: Boolean(profile.is_active),
+      };
+
+      saveStaffSession(authData.session.access_token, staffUser);
+      return { success: true, user: staffUser };
+    } catch (e: unknown) {
+      const err = e as { message?: string };
+      return { success: false, error: err.message || 'حدث خطأ أثناء تسجيل الدخول' };
+    }
+  }
+
+  // Fallback to Express backend if Supabase client is not directly configured in browser
   try {
     const res = await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email.trim(), password }),
+      body: JSON.stringify({ email: normalizedEmail, password }),
     });
 
     const json = await res.json();
@@ -357,32 +411,7 @@ export async function loginStaff(
     saveStaffSession(json.token, json.user);
     return { success: true, user: json.user };
   } catch {
-    // If local fetch fails, fallback to Supabase client if configured
-    const supabase = getSupabaseClient();
-    if (supabase) {
-      try {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
-          password,
-        });
-
-        if (!error && data.user) {
-          const staffUser: StaffUser = {
-            id: data.user.id,
-            name: data.user.user_metadata?.full_name || data.user.email?.split('@')[0] || 'مشرف الانصراف',
-            role: (data.user.user_metadata?.role as UserRole) || 'sender',
-            email: data.user.email || email,
-            must_change_password: Boolean(data.user.user_metadata?.must_change_password),
-            is_active: data.user.user_metadata?.is_active ?? true,
-          };
-          saveStaffSession(data.session?.access_token || 'supabase_token', staffUser);
-          return { success: true, user: staffUser };
-        }
-      } catch (e) {
-        console.warn('Supabase auth sign in error:', e);
-      }
-    }
-    return { success: false, error: 'تعذر الاتصال بخادم تسجيل الدخول' };
+    return { success: false, error: 'تعذر الاتصال بقاعدة البيانات أو الخادم' };
   }
 }
 
@@ -394,6 +423,69 @@ export async function changePassword(
   newPassword: string,
   email?: string
 ): Promise<{ success: boolean; user?: StaffUser; error?: string }> {
+  const supabase = getSupabaseClient();
+  const storedUser = getStoredStaffUser();
+  const userEmail = email || storedUser?.email;
+
+  if (supabase) {
+    try {
+      // 1. Verify current password authenticity
+      if (userEmail) {
+        const { error: verifyErr } = await supabase.auth.signInWithPassword({
+          email: userEmail,
+          password: currentPassword,
+        });
+        if (verifyErr) {
+          return { success: false, error: 'كلمة المرور الحالية غير صحيحة' };
+        }
+      }
+
+      // 2. Update to new password
+      const { data: updatedAuth, error: updateErr } = await supabase.auth.updateUser({
+        password: newPassword,
+      });
+
+      if (updateErr) {
+        return { success: false, error: updateErr.message || 'فشل تحديث كلمة المرور' };
+      }
+
+      // 3. Mark must_change_password = false
+      try {
+        await supabase.rpc('complete_password_change');
+      } catch {
+        // ignore
+      }
+      if (updatedAuth?.user) {
+        try {
+          await supabase
+            .from('profiles')
+            .update({ must_change_password: false, updated_at: new Date().toISOString() })
+            .eq('user_id', updatedAuth.user.id);
+        } catch {
+          // ignore
+        }
+      }
+
+      const updatedUser: StaffUser = {
+        ...(storedUser || {
+          id: updatedAuth?.user?.id || 'id',
+          name: 'الكادر',
+          role: 'sender',
+          email: userEmail || '',
+          is_active: true,
+        }),
+        must_change_password: false,
+      };
+
+      saveStaffSession(getStoredStaffToken() || 'token', updatedUser);
+      return { success: true, user: updatedUser };
+    } catch (e: unknown) {
+      const err = e as { message?: string };
+      return { success: false, error: err.message || 'حدث خطأ أثناء تغيير كلمة المرور' };
+    }
+  }
+
+  // Fallback to Express backend
   const token = getStoredStaffToken();
   try {
     const res = await fetch('/api/auth/change-password', {
@@ -405,7 +497,7 @@ export async function changePassword(
       body: JSON.stringify({
         current_password: currentPassword,
         new_password: newPassword,
-        email: email || getStoredStaffUser()?.email,
+        email: userEmail,
       }),
     });
 
@@ -415,9 +507,8 @@ export async function changePassword(
     }
 
     if (json.user) {
-      const currentUser = getStoredStaffUser();
       const updatedUser: StaffUser = {
-        ...(currentUser || {}),
+        ...(storedUser || {}),
         ...json.user,
         must_change_password: false,
       };
@@ -435,6 +526,31 @@ export async function changePassword(
  * Fetch all senders (Admin only)
  */
 export async function fetchSenders(): Promise<{ senders: SenderAccount[]; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (!error && data) {
+        const senders: SenderAccount[] = data.map((p) => ({
+          id: p.user_id,
+          name: p.full_name,
+          email: p.user_id,
+          role: p.role,
+          is_active: p.is_active,
+          must_change_password: p.must_change_password,
+          created_at: p.created_at,
+        }));
+        return { senders };
+      }
+    } catch {
+      // fallback
+    }
+  }
+
   const token = getStoredStaffToken();
   try {
     const res = await fetch('/api/admin/senders', {
@@ -496,6 +612,38 @@ export async function toggleSenderStatus(
   id: string,
   isActive: boolean
 ): Promise<{ success: boolean; sender?: SenderAccount; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .update({ is_active: isActive, updated_at: new Date().toISOString() })
+        .eq('user_id', id)
+        .select()
+        .single();
+
+      if (error) {
+        return { success: false, error: error.message || 'تعذر تعديل حالة المرسل' };
+      }
+
+      return {
+        success: true,
+        sender: {
+          id: data.user_id,
+          name: data.full_name,
+          email: data.user_id,
+          role: data.role,
+          is_active: data.is_active,
+          must_change_password: data.must_change_password,
+          created_at: data.created_at,
+        },
+      };
+    } catch (e: unknown) {
+      const err = e as { message?: string };
+      return { success: false, error: err.message };
+    }
+  }
+
   const token = getStoredStaffToken();
   try {
     const res = await fetch(`/api/admin/senders/${id}/status`, {
@@ -554,6 +702,26 @@ export async function updateSenderName(
   id: string,
   name: string
 ): Promise<{ success: boolean; name?: string; error?: string }> {
+  const trimmed = name.trim();
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ full_name: trimmed, updated_at: new Date().toISOString() })
+        .eq('user_id', id);
+
+      if (error) {
+        return { success: false, error: error.message || 'تعذر تعديل اسم المرسل' };
+      }
+
+      return { success: true, name: trimmed };
+    } catch (e: unknown) {
+      const err = e as { message?: string };
+      return { success: false, error: err.message };
+    }
+  }
+
   const token = getStoredStaffToken();
   try {
     const res = await fetch(`/api/admin/senders/${id}/name`, {
@@ -562,7 +730,7 @@ export async function updateSenderName(
         'Content-Type': 'application/json',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name: trimmed }),
     });
 
     const json = await res.json();
@@ -570,7 +738,7 @@ export async function updateSenderName(
       return { success: false, error: json.error || 'تعذر تعديل اسم المرسل' };
     }
 
-    return { success: true, name: json.sender?.name || name };
+    return { success: true, name: json.sender?.name || trimmed };
   } catch {
     return { success: false, error: 'فشل الاتصال بالخادم لتعديل الاسم' };
   }
@@ -590,6 +758,27 @@ export async function fetchSchoolInfo(): Promise<SchoolInfo> {
       'بوابة مسار الحافلات',
     ],
   };
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('settings')
+        .select('value')
+        .eq('key', 'school_info')
+        .maybeSingle();
+
+      if (!error && data?.value) {
+        return {
+          name: data.value.name || defaultInfo.name,
+          subTitle: data.value.subTitle || defaultInfo.subTitle,
+          gates: Array.isArray(data.value.gates) && data.value.gates.length > 0 ? data.value.gates : defaultInfo.gates,
+        };
+      }
+    } catch {
+      // fallback
+    }
+  }
 
   try {
     const res = await fetch('/api/school-info');
@@ -615,6 +804,34 @@ export async function updateSchoolInfo(data: {
   subTitle?: string;
   gates?: string[];
 }): Promise<{ success: boolean; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const current = await fetchSchoolInfo();
+      const updated = {
+        name: data.name && data.name.trim() ? data.name.trim() : current.name,
+        subTitle: data.subTitle && data.subTitle.trim() ? data.subTitle.trim() : current.subTitle,
+        gates: Array.isArray(data.gates) ? data.gates.map((g) => g.trim()).filter(Boolean) : current.gates,
+      };
+
+      const { error } = await supabase
+        .from('settings')
+        .upsert({
+          key: 'school_info',
+          value: updated,
+          updated_at: new Date().toISOString(),
+        });
+
+      if (error) {
+        return { success: false, error: error.message || 'تعذر حفظ إعدادات المدرسة' };
+      }
+      return { success: true };
+    } catch (e: unknown) {
+      const err = e as { message?: string };
+      return { success: false, error: err.message || 'حدث خطأ أثناء حفظ الإعدادات' };
+    }
+  }
+
   const token = getStoredStaffToken();
   try {
     const res = await fetch('/api/school-info', {
@@ -643,23 +860,70 @@ export async function updateSchoolInfo(data: {
 export async function checkCurrentSession(): Promise<{ isValid: boolean; user?: StaffUser; error?: string }> {
   const token = getStoredStaffToken();
   if (!token) return { isValid: false };
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+      if (sessionErr || !sessionData?.session?.user) {
+        clearStaffSession();
+        return { isValid: false };
+      }
+
+      const { data: profile, error: profError } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('user_id', sessionData.session.user.id)
+        .maybeSingle();
+
+      if (profError || !profile) {
+        const stored = getStoredStaffUser();
+        if (stored) return { isValid: true, user: stored };
+        return { isValid: false };
+      }
+
+      if (!profile.is_active) {
+        await supabase.auth.signOut().catch(() => {});
+        clearStaffSession();
+        return { isValid: false, error: 'تم تعطيل هذا الحساب' };
+      }
+
+      const updatedUser: StaffUser = {
+        id: profile.user_id,
+        name: profile.full_name,
+        role: profile.role,
+        email: sessionData.session.user.email || '',
+        must_change_password: Boolean(profile.must_change_password),
+        is_active: Boolean(profile.is_active),
+      };
+
+      saveStaffSession(sessionData.session.access_token, updatedUser);
+      return { isValid: true, user: updatedUser };
+    } catch {
+      const stored = getStoredStaffUser();
+      return { isValid: Boolean(stored), user: stored || undefined };
+    }
+  }
+
+  // Fallback to Express backend if Supabase client not directly configured
   try {
     const res = await fetch('/api/auth/me', {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-      },
+      headers: { 'Authorization': `Bearer ${token}` },
     });
     if (!res.ok) {
       if (res.status === 401 || res.status === 403) {
         clearStaffSession();
+        return { isValid: false };
       }
-      const json = await res.json().catch(() => ({}));
-      return { isValid: false, error: json.error };
+      // If 404 (e.g. running on Vercel without express), keep stored session
+      const stored = getStoredStaffUser();
+      return { isValid: Boolean(stored), user: stored || undefined };
     }
     const json = await res.json();
     return { isValid: true, user: json.user };
   } catch {
-    return { isValid: true };
+    const stored = getStoredStaffUser();
+    return { isValid: Boolean(stored), user: stored || undefined };
   }
 }
 
@@ -667,6 +931,20 @@ export async function checkCurrentSession(): Promise<{ isValid: boolean; user?: 
  * Delete a sender account (Admin only)
  */
 export async function deleteSender(id: string): Promise<{ success: boolean; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { error } = await supabase.from('profiles').delete().eq('user_id', id);
+      if (error) {
+        return { success: false, error: error.message || 'تعذر حذف المرسل' };
+      }
+      return { success: true };
+    } catch (e: unknown) {
+      const err = e as { message?: string };
+      return { success: false, error: err.message };
+    }
+  }
+
   const token = getStoredStaffToken();
   try {
     const res = await fetch(`/api/admin/senders/${id}`, {

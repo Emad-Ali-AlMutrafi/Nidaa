@@ -341,6 +341,27 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.complete_password_change()
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+SET row_security = off
+AS $$
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated';
+    END IF;
+
+    UPDATE public.profiles
+    SET must_change_password = false,
+        updated_at = now()
+    WHERE user_id = auth.uid();
+
+    RETURN true;
+END;
+$$;
+
 -- ------------------------------------------------------------------------------
 -- 9. تفعيل البث اللحظي الآمن (Safe Realtime Publication)
 -- نتحقق أولاً هل announcements مضاف مسبقاً في supabase_realtime لمنع أي أخطاء تكرار
