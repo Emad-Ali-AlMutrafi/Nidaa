@@ -426,7 +426,9 @@ export async function changePassword(
 ): Promise<{ success: boolean; user?: StaffUser; error?: string }> {
   const supabase = getSupabaseClient();
   const storedUser = getStoredStaffUser();
-  const userEmail = email || storedUser?.email;
+  const userEmail = (email || storedUser?.email || '').trim().toLowerCase();
+  const cleanCurrentPassword = currentPassword.trim();
+  const cleanNewPassword = newPassword.trim();
 
   if (supabase) {
     try {
@@ -434,23 +436,26 @@ export async function changePassword(
       if (userEmail) {
         const { error: verifyErr } = await supabase.auth.signInWithPassword({
           email: userEmail,
-          password: currentPassword,
+          password: cleanCurrentPassword,
         });
         if (verifyErr) {
-          return { success: false, error: 'كلمة المرور الحالية غير صحيحة' };
+          return {
+            success: false,
+            error: 'كلمة المرور الحالية غير صحيحة، تأكد من كتابة كلمة المرور المؤقتة كما هي دون مسافات زائدة',
+          };
         }
       }
 
       // 2. Update to new password
       const { data: updatedAuth, error: updateErr } = await supabase.auth.updateUser({
-        password: newPassword,
+        password: cleanNewPassword,
       });
 
       if (updateErr) {
         return { success: false, error: updateErr.message || 'فشل تحديث كلمة المرور' };
       }
 
-      // 3. Mark must_change_password = false
+      // 3. Mark must_change_password = false in profiles table
       try {
         await supabase.rpc('complete_password_change');
       } catch {
@@ -472,7 +477,7 @@ export async function changePassword(
           id: updatedAuth?.user?.id || 'id',
           name: 'الكادر',
           role: 'sender',
-          email: userEmail || '',
+          email: userEmail,
           is_active: true,
         }),
         must_change_password: false,
@@ -496,8 +501,8 @@ export async function changePassword(
         ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({
-        current_password: currentPassword,
-        new_password: newPassword,
+        current_password: cleanCurrentPassword,
+        new_password: cleanNewPassword,
         email: userEmail,
       }),
     });

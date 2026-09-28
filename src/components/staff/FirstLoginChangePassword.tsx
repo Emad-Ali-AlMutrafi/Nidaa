@@ -15,6 +15,7 @@ export function FirstLoginChangePassword({ user, onSuccess, onLogout }: Props) {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showCurrent, setShowCurrent] = useState(false);
   const [showNew, setShowNew] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -22,29 +23,33 @@ export function FirstLoginChangePassword({ user, onSuccess, onLogout }: Props) {
     e.preventDefault();
     setError(null);
 
-    if (!currentPassword) {
+    const trimmedCurrent = currentPassword.trim();
+    const trimmedNew = newPassword.trim();
+    const trimmedConfirm = confirmPassword.trim();
+
+    if (!trimmedCurrent) {
       setError('الرجاء إدخال كلمة المرور الحالية (المؤقتة)');
       return;
     }
 
-    if (!newPassword || newPassword.length < 6) {
+    if (!trimmedNew || trimmedNew.length < 6) {
       setError('كلمة المرور الجديدة يجب أن تتكون من 6 خانات على الأقل');
       return;
     }
 
-    if (newPassword !== confirmPassword) {
+    if (trimmedNew !== trimmedConfirm) {
       setError('كلمة المرور الجديدة وتأكيدها غير متطابقين');
       return;
     }
 
-    if (currentPassword === newPassword) {
+    if (trimmedCurrent === trimmedNew) {
       setError('يجب اختيار كلمة مرور جديدة تختلف عن كلمة المرور المؤقتة');
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const res = await changePassword(currentPassword, newPassword, user.email);
+      const res = await changePassword(trimmedCurrent, trimmedNew, user.email);
       if (res.success) {
         const updated: StaffUser = res.user || {
           ...user,
@@ -143,14 +148,21 @@ export function FirstLoginChangePassword({ user, onSuccess, onLogout }: Props) {
               </label>
               <div className="relative">
                 <input
-                  type={showNew ? 'text' : 'password'}
+                  type={showConfirm ? 'text' : 'password'}
                   dir="ltr"
                   required
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="أعد إدخال كلمة المرور الجديدة"
-                  className="w-full pr-4 pl-3 py-2.5 bg-slate-900/80 border border-slate-700 rounded-xl text-white placeholder:text-slate-500 text-sm focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 outline-none transition-all font-mono"
+                  className="w-full pr-4 pl-10 py-2.5 bg-slate-900/80 border border-slate-700 rounded-xl text-white placeholder:text-slate-500 text-sm focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 outline-none transition-all font-mono"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirm(!showConfirm)}
+                  className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  {showConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
             </div>
 
