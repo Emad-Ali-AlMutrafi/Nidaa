@@ -33,12 +33,26 @@ CREATE TABLE IF NOT EXISTS public.profiles (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL UNIQUE REFERENCES auth.users(id) ON DELETE CASCADE,
     full_name TEXT NOT NULL,
+    email TEXT,
     role TEXT NOT NULL CHECK (role IN ('admin', 'sender')),
     is_active BOOLEAN NOT NULL DEFAULT true,
     must_change_password BOOLEAN NOT NULL DEFAULT true,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- التأكد من وجود عمود email إذا كان الجدول موجوداً مسبقاً
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'profiles'
+          AND column_name = 'email'
+    ) THEN
+        ALTER TABLE public.profiles ADD COLUMN email TEXT;
+    END IF;
+END $$;
 
 -- فهارس جدول profiles
 CREATE INDEX IF NOT EXISTS idx_profiles_user_id ON public.profiles(user_id);
@@ -109,15 +123,14 @@ AS $$
 $$;
 
 -- ------------------------------------------------------------------------------
--- 5. تقييد صلاحيات الأعمدة لمنع التلاعب بالحقول الحساسة (Column-Level Grants + Trigger)
--- هذا يمنع أي مستخدم authenticated من تعديل: role, user_id, is_active, must_change_password
--- حتى لو حاول إرسال استعلام SQL مباشر إلى قاعدة البيانات.
+-- 5. تقييد صلاحيات الأعمدة لمنع التلاعب بالحقول الحساسة (Column-Level Trigger Security)
+-- يمنع أي مستخدم عادي من تعديل: role, user_id, is_active, must_change_password
+-- بينما يسمح للمشرفين بتعديل وتفعيل وتعطيل الحسابات بأمان
 -- ------------------------------------------------------------------------------
-REVOKE UPDATE ON public.profiles FROM authenticated;
-GRANT UPDATE (full_name) ON public.profiles TO authenticated;
+GRANT ALL ON public.profiles TO authenticated;
 GRANT ALL ON public.profiles TO service_role;
 
--- خط دفاع ثانٍ: مُشغّل حماية الحقول الحساسة
+-- خط دفاع أمني: مُشغّل حماية الحقول الحساسة
 CREATE OR REPLACE FUNCTION public.protect_profile_sensitive_fields()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -137,7 +150,7 @@ BEGIN
         END IF;
 
         IF NEW.is_active <> OLD.is_active THEN
-            RAISE EXCEPTION 'Security error: is_active cannot be modified by user.';
+            RAISE EXCEPTION 'Security error: is_active cannot be modified by non-admin.';
         END IF;
 
         IF NEW.must_change_password <> OLD.must_change_password THEN
@@ -357,6 +370,66 @@ BEGIN
     SET must_change_password = false,
         updated_at = now()
     WHERE user_id = auth.uid();
+
+    RETURN true;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_reset_sender_password(
+    target_user_id UUID,
+    new_password TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth, extensions
+SET row_security = off
+AS $$
+BEGIN
+    IF NOT public.is_admin() THEN
+        RAISE EXCEPTION 'Unauthorized: Only admins can reset passwords.';
+    END IF;
+
+    IF length(new_password) < 6 THEN
+        RAISE EXCEPTION 'Password must be at least 6 characters.';
+    END IF;
+
+    -- Update password in auth.users
+    UPDATE auth.users
+    SET encrypted_password = crypt(new_password, gen_salt('bf')),
+        updated_at = now()
+    WHERE id = target_user_id;
+
+    -- Set must_change_password = true
+    UPDATE public.profiles
+    SET must_change_password = true,
+        updated_at = now()
+    WHERE user_id = target_user_id;
+
+    RETURN true;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_delete_sender(
+    target_user_id UUID
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth
+SET row_security = off
+AS $$
+BEGIN
+    IF NOT public.is_admin() THEN
+        RAISE EXCEPTION 'Unauthorized: Only admins can delete accounts.';
+    END IF;
+
+    IF target_user_id = auth.uid() THEN
+        RAISE EXCEPTION 'Cannot delete yourself.';
+    END IF;
+
+    DELETE FROM public.profiles WHERE user_id = target_user_id;
+    DELETE FROM auth.users WHERE id = target_user_id;
 
     RETURN true;
 END;

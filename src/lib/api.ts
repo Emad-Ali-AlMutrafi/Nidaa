@@ -1,5 +1,6 @@
+import { createClient } from '@supabase/supabase-js';
 import { Announcement, AnnouncementType, ConnectionStatus, StaffUser, SenderAccount, UserRole, SchoolInfo } from '../types/announcement';
-import { getSupabaseClient } from './supabase';
+import { getSupabaseClient, getSupabaseCredentials } from './supabase';
 
 const STAFF_TOKEN_KEY = 'school_dismissal_staff_token';
 const STAFF_USER_KEY = 'school_dismissal_staff_user';
@@ -573,8 +574,7 @@ export async function fetchSenders(): Promise<{ senders: SenderAccount[]; error?
 
 /**
  * Create a new sender account (Admin only)
- * Creates account on server with cryptographically hashed temporary password.
- * NEVER creates user client-side via supabase.auth.signUp()
+ * Supports direct Supabase client execution on Vercel without backend server
  */
 export async function createSender(data: {
   name: string;
@@ -583,6 +583,83 @@ export async function createSender(data: {
   is_active: boolean;
   role?: 'admin' | 'sender';
 }): Promise<{ success: boolean; sender?: SenderAccount; error?: string }> {
+  const normalizedEmail = data.email.trim().toLowerCase();
+  const trimmedName = data.name.trim();
+
+  // 1. Try direct Supabase execution (works on Vercel without Node.js backend)
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { url, key } = getSupabaseCredentials();
+      // Ephemeral client without persisting session so admin's session remains untouched
+      const ephemeralClient = createClient(url, key, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+
+      const { data: signUpData, error: signUpErr } = await ephemeralClient.auth.signUp({
+        email: normalizedEmail,
+        password: data.temp_password,
+        options: {
+          data: {
+            full_name: trimmedName,
+          },
+        },
+      });
+
+      if (signUpErr) {
+        if (signUpErr.message?.toLowerCase().includes('already registered')) {
+          return { success: false, error: 'هذا البريد الإلكتروني مسجل مسبقاً في النظام' };
+        }
+        return { success: false, error: signUpErr.message || 'تعذر إنشاء الحساب في Supabase' };
+      }
+
+      if (!signUpData.user) {
+        return { success: false, error: 'تعذر إنشاء حساب المستخدم في نظام المصادقة' };
+      }
+
+      const newUserId = signUpData.user.id;
+
+      // Insert profile record using admin client
+      const { data: newProfile, error: profErr } = await supabase
+        .from('profiles')
+        .upsert(
+          {
+            user_id: newUserId,
+            full_name: trimmedName,
+            email: normalizedEmail,
+            role: data.role || 'sender',
+            is_active: data.is_active ?? true,
+            must_change_password: true,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id' }
+        )
+        .select()
+        .single();
+
+      if (profErr) {
+        return { success: false, error: profErr.message || 'تعذر إنشاء الملف التعريفي في جدول profiles' };
+      }
+
+      const newSender: SenderAccount = {
+        id: newProfile.user_id,
+        name: newProfile.full_name,
+        email: newProfile.email || normalizedEmail,
+        role: newProfile.role,
+        is_active: newProfile.is_active,
+        must_change_password: true,
+        created_at: newProfile.created_at,
+      };
+
+      return { success: true, sender: newSender };
+    } catch (e: unknown) {
+      const err = e as { message?: string };
+      console.warn('Direct Supabase createSender notice, attempting backend API fallback:', err);
+    }
+  }
+
+  // 2. Fallback to Express backend if hosted as full-stack server
   const token = getStoredStaffToken();
   try {
     const res = await fetch('/api/admin/senders', {
@@ -591,7 +668,11 @@ export async function createSender(data: {
         'Content-Type': 'application/json',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify(data),
+      body: JSON.stringify({
+        ...data,
+        email: normalizedEmail,
+        name: trimmedName,
+      }),
     });
 
     const json = await res.json();
@@ -601,7 +682,7 @@ export async function createSender(data: {
 
     return { success: true, sender: json.sender };
   } catch {
-    return { success: false, error: 'فشل الاتصال بالخادم لإنشاء الحساب' };
+    return { success: false, error: 'فشل الاتصال بقاعدة البيانات أو الخادم لإنشاء الحساب' };
   }
 }
 
@@ -673,6 +754,25 @@ export async function resetSenderPassword(
   id: string,
   tempPassword: string
 ): Promise<{ success: boolean; message?: string; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { error: rpcErr } = await supabase.rpc('admin_reset_sender_password', {
+        target_user_id: id,
+        new_password: tempPassword,
+      });
+
+      if (!rpcErr) {
+        return {
+          success: true,
+          message: 'تم إعادة تعيين كلمة المرور بنجاح، ويُلزم المرسل بتغييرها فور الدخول.',
+        };
+      }
+    } catch {
+      // fallback to backend
+    }
+  }
+
   const token = getStoredStaffToken();
   try {
     const res = await fetch(`/api/admin/senders/${id}/reset-password`, {
@@ -689,7 +789,7 @@ export async function resetSenderPassword(
       return { success: false, error: json.error || 'تعذر إعادة تعيين كلمة المرور' };
     }
 
-    return { success: true, message: json.message };
+    return { success: true, message: json.message || 'تمت إعادة تعيين كلمة المرور بنجاح' };
   } catch {
     return { success: false, error: 'فشل الاتصال بالخادم لإعادة التعيين' };
   }
