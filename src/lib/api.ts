@@ -455,26 +455,42 @@ export async function changePassword(
         return { success: false, error: updateErr.message || 'فشل تحديث كلمة المرور' };
       }
 
+      const activeUserId = updatedAuth?.user?.id || storedUser?.id;
+
       // 3. Mark must_change_password = false in profiles table
       try {
         await supabase.rpc('complete_password_change');
       } catch {
         // ignore
       }
-      if (updatedAuth?.user) {
+      if (activeUserId) {
         try {
           await supabase
             .from('profiles')
             .update({ must_change_password: false, updated_at: new Date().toISOString() })
-            .eq('user_id', updatedAuth.user.id);
+            .eq('user_id', activeUserId);
         } catch {
           // ignore
         }
       }
 
+      // Re-sign in or refresh session to get a fresh access token with the updated password
+      let freshToken = getStoredStaffToken() || 'token';
+      try {
+        const { data: refreshedSession } = await supabase.auth.signInWithPassword({
+          email: userEmail,
+          password: cleanNewPassword,
+        });
+        if (refreshedSession?.session?.access_token) {
+          freshToken = refreshedSession.session.access_token;
+        }
+      } catch {
+        // fallback
+      }
+
       const updatedUser: StaffUser = {
         ...(storedUser || {
-          id: updatedAuth?.user?.id || 'id',
+          id: activeUserId || 'id',
           name: 'الكادر',
           role: 'sender',
           email: userEmail,
@@ -483,7 +499,7 @@ export async function changePassword(
         must_change_password: false,
       };
 
-      saveStaffSession(getStoredStaffToken() || 'token', updatedUser);
+      saveStaffSession(freshToken, updatedUser);
       return { success: true, user: updatedUser };
     } catch (e: unknown) {
       const err = e as { message?: string };
@@ -971,6 +987,9 @@ export async function checkCurrentSession(): Promise<{ isValid: boolean; user?: 
     try {
       const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
       if (sessionErr || !sessionData?.session?.user) {
+        // If session is temporarily empty, check stored session before clearing
+        const stored = getStoredStaffUser();
+        if (stored) return { isValid: true, user: stored };
         clearStaffSession();
         return { isValid: false };
       }

@@ -36,9 +36,12 @@ export default function App() {
     checkCurrentSession().then((res) => {
       if (!isMounted) return;
       if (!res.isValid) {
-        clearStaffSession();
-        setStaffUser(null);
-        navigateTo('/login');
+        // Only evict if there is truly no stored session or explicitly deactivated
+        if (!getStoredStaffUser()) {
+          clearStaffSession();
+          setStaffUser(null);
+          navigateTo('/login');
+        }
       } else if (res.user) {
         setStaffUser((prev) => (prev ? { ...prev, ...res.user } : res.user!));
       }
