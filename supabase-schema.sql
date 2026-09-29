@@ -139,21 +139,30 @@ SET search_path = public
 SET row_security = off
 AS $$
 BEGIN
-    -- إذا لم يكن المنفّذ Admin، يُحظر عليه تعديل الحقول الحساسة
-    IF NOT public.is_admin() THEN
-        IF NEW.user_id <> OLD.user_id THEN
-            RAISE EXCEPTION 'Security error: user_id cannot be modified.';
-        END IF;
+    -- إذا كان المنفّذ Admin أو Service Role (خادم التطبيق)، يُسمح بالتعديل
+    IF public.is_admin() 
+       OR current_user = 'service_role' 
+       OR coalesce(current_setting('request.jwt.claim.role', true), '') = 'service_role' THEN
+        NEW.updated_at = now();
+        RETURN NEW;
+    END IF;
 
-        IF NEW.role <> OLD.role THEN
-            RAISE EXCEPTION 'Security error: role cannot be modified or escalated.';
-        END IF;
+    -- إذا لم يكن المنفّذ Admin أو Service Role، يُحظر عليه تعديل الحقول الحساسة
+    IF NEW.user_id <> OLD.user_id THEN
+        RAISE EXCEPTION 'Security error: user_id cannot be modified.';
+    END IF;
 
-        IF NEW.is_active <> OLD.is_active THEN
-            RAISE EXCEPTION 'Security error: is_active cannot be modified by non-admin.';
-        END IF;
+    IF NEW.role <> OLD.role THEN
+        RAISE EXCEPTION 'Security error: role cannot be modified or escalated.';
+    END IF;
 
-        IF NEW.must_change_password <> OLD.must_change_password THEN
+    IF NEW.is_active <> OLD.is_active THEN
+        RAISE EXCEPTION 'Security error: is_active cannot be modified by non-admin.';
+    END IF;
+
+    -- يُسمح للمستخدم فقط بإكمال تغيير كلمة المرور لأول مرة بتحويل must_change_password من true إلى false لملفه الشخصي
+    IF NEW.must_change_password <> OLD.must_change_password THEN
+        IF NOT (OLD.must_change_password = true AND NEW.must_change_password = false AND NEW.user_id = auth.uid()) THEN
             RAISE EXCEPTION 'Security error: must_change_password cannot be modified directly.';
         END IF;
     END IF;

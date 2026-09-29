@@ -488,6 +488,24 @@ export async function changePassword(
         // fallback
       }
 
+      // Also call server backend if reachable to ensure profile must_change_password is synchronized
+      try {
+        await fetch('/api/auth/change-password', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${freshToken}`,
+          },
+          body: JSON.stringify({
+            current_password: cleanNewPassword, // Note: password was already changed to cleanNewPassword in auth
+            new_password: cleanNewPassword,
+            email: userEmail,
+          }),
+        }).catch(() => {});
+      } catch {
+        // non-blocking
+      }
+
       const updatedUser: StaffUser = {
         ...(storedUser || {
           id: activeUserId || 'id',

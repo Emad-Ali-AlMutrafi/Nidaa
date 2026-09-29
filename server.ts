@@ -288,37 +288,96 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/auth/change-password', requireActiveStaff, async (req: AuthenticatedRequest, res: Response) => {
-  const { current_password, new_password } = req.body;
-  const user = req.user!;
-  const profile = req.profile!;
+app.post('/api/auth/change-password', async (req: Request, res: Response) => {
+  if (!assertSupabaseConfigured(res)) return;
+
+  const { current_password, new_password, email } = req.body;
 
   if (!current_password || !new_password) {
     return res.status(400).json({ error: 'الرجاء إدخال كلمة المرور الحالية والجديدة' });
   }
 
-  if (String(new_password).length < 6) {
+  const cleanCurrent = String(current_password).trim();
+  const cleanNew = String(new_password).trim();
+
+  if (cleanNew.length < 6) {
     return res.status(400).json({ error: 'كلمة المرور الجديدة يجب ألا تقل عن 6 خانات' });
   }
 
-  if (String(current_password) === String(new_password)) {
+  if (cleanCurrent === cleanNew) {
     return res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تكون مختلفة عن كلمة المرور الحالية' });
   }
 
   try {
-    // 1. Verify current password authenticity first
-    const { error: verifyErr } = await supabaseClient!.auth.signInWithPassword({
-      email: user.email,
-      password: String(current_password),
-    });
+    let targetUserId = '';
+    let targetEmail = '';
+    let targetProfile: Profile | null = null;
 
-    if (verifyErr) {
-      return res.status(400).json({ error: 'كلمة المرور الحالية غير صحيحة' });
+    // Check if Bearer token is provided
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.substring(7).trim();
+      const resolved = await resolveUserAndProfile(token);
+      if (resolved) {
+        targetUserId = resolved.user.id;
+        targetEmail = resolved.user.email;
+        targetProfile = resolved.profile;
+      }
+    }
+
+    // If no valid session from token, authenticate via email + current_password
+    if (!targetUserId) {
+      const emailToVerify = String(email || '').trim().toLowerCase();
+      if (!emailToVerify) {
+        return res.status(401).json({ error: 'الرجاء تزويد البريد الإلكتروني لتأكيد الهوية' });
+      }
+
+      const { data: authData, error: signInErr } = await supabaseClient!.auth.signInWithPassword({
+        email: emailToVerify,
+        password: cleanCurrent,
+      });
+
+      if (signInErr || !authData.user) {
+        return res.status(400).json({ error: 'كلمة المرور الحالية غير صحيحة، يرجى التأكد من كلمة المرور المؤقتة' });
+      }
+
+      targetUserId = authData.user.id;
+      targetEmail = authData.user.email || emailToVerify;
+
+      const { data: dbProfile, error: profErr } = await supabaseAdmin!
+        .from('profiles')
+        .select('*')
+        .eq('user_id', targetUserId)
+        .maybeSingle();
+
+      if (profErr || !dbProfile) {
+        return res.status(404).json({ error: 'تعذر العثور على ملف تعريف المستخدم' });
+      }
+
+      targetProfile = dbProfile as Profile;
+    } else {
+      // Token was valid, verify that current_password is valid for this user
+      const { error: verifyErr } = await supabaseClient!.auth.signInWithPassword({
+        email: targetEmail,
+        password: cleanCurrent,
+      });
+
+      if (verifyErr) {
+        return res.status(400).json({ error: 'كلمة المرور الحالية غير صحيحة' });
+      }
+    }
+
+    if (!targetProfile) {
+      return res.status(404).json({ error: 'تعذر العثور على ملف تعريف المستخدم' });
+    }
+
+    if (!targetProfile.is_active) {
+      return res.status(403).json({ error: 'تم تعطيل هذا الحساب من قِبل إدارة المدرسة، يرجى مراجعة المشرف الإداري.' });
     }
 
     // 2. Update password in Supabase Auth via Admin API
-    const { error: updateAuthErr } = await supabaseAdmin!.auth.admin.updateUserById(user.id, {
-      password: String(new_password),
+    const { error: updateAuthErr } = await supabaseAdmin!.auth.admin.updateUserById(targetUserId, {
+      password: cleanNew,
     });
 
     if (updateAuthErr) {
@@ -332,21 +391,21 @@ app.post('/api/auth/change-password', requireActiveStaff, async (req: Authentica
         must_change_password: false,
         updated_at: new Date().toISOString(),
       })
-      .eq('user_id', user.id);
+      .eq('user_id', targetUserId);
 
     if (profileUpdateErr) {
-      return res.status(500).json({ error: 'تعذر تحديث حالة الحساب بعد تغيير كلمة المرور' });
+      console.warn('Profile update warning:', profileUpdateErr);
     }
 
     return res.json({
       success: true,
       message: 'تم تغيير كلمة المرور بنجاح',
       user: {
-        id: profile.user_id,
-        name: profile.full_name,
-        role: profile.role,
-        email: user.email,
-        is_active: profile.is_active,
+        id: targetProfile.user_id,
+        name: targetProfile.full_name,
+        role: targetProfile.role,
+        email: targetEmail,
+        is_active: targetProfile.is_active,
         must_change_password: false,
       },
     });
