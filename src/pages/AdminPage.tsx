@@ -70,7 +70,7 @@ export function AdminPage({ user, onLogout, onNavigateSend, onNavigateParent }: 
 
   // School settings state
   const [schoolData, setSchoolData] = useState<SchoolInfo>({
-    name: 'مدرسة الأندلس الأهلية',
+    name: 'موقع Nidaa',
     subTitle: 'نظام متابعة انصراف الطلاب المباشر',
     gates: ['البوابة الرئيسية', 'البوابة رقم 2 (الساحة الشرقية)', 'بوابة الروضة والصفوف المبكرة', 'بوابة مسار الحافلات'],
   });

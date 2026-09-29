@@ -909,7 +909,7 @@ export async function updateSenderName(
  */
 export async function fetchSchoolInfo(): Promise<SchoolInfo> {
   const defaultInfo: SchoolInfo = {
-    name: 'مدرسة الأندلس الأهلية',
+    name: 'موقع Nidaa',
     subTitle: 'نظام متابعة انصراف الطلاب المباشر',
     gates: [
       'البوابة الرئيسية',

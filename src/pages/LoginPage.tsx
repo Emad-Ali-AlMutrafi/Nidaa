@@ -60,7 +60,7 @@ export function LoginPage({ onLoginSuccess, onNavigateParent }: Props) {
             لوحة تحكم كادر المدرسة
           </h1>
           <p className="mt-2 text-xs sm:text-sm text-slate-400">
-            مدرسة الأندلس الأهلية · نظام إعلانات الانصراف المباشر
+            موقع Nidaa · نظام إعلانات الانصراف المباشر
           </p>
         </div>
       </div>

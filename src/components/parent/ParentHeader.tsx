@@ -12,7 +12,7 @@ interface Props {
 }
 
 export function ParentHeader({
-  schoolName = 'مدرسة الأندلس الأهلية',
+  schoolName = 'موقع Nidaa',
   connectionStatus,
   soundEnabled,
   onToggleSound,

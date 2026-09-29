@@ -28,7 +28,7 @@ export function EmptyState() {
 
       <div className="mt-8 pt-6 border-t border-slate-100 w-full max-w-sm flex items-center justify-center gap-2 text-xs text-slate-400">
         <ShieldCheck className="w-4 h-4 text-emerald-600" />
-        <span>نظام رسمي معتمد - مدرسة الأندلس الأهلية</span>
+        <span>نظام رسمي معتمد - موقع Nidaa</span>
       </div>
     </div>
   );

@@ -92,7 +92,7 @@ export function ParentPage({ onNavigateStaff }: Props) {
     <div className="min-h-screen flex flex-col bg-radial from-slate-50 to-slate-100/90 text-slate-900 selection:bg-emerald-100">
       {/* School Header */}
       <ParentHeader
-        schoolName="مدرسة الأندلس الأهلية"
+        schoolName="موقع Nidaa"
         connectionStatus={connectionStatus}
         soundEnabled={soundEnabled}
         onToggleSound={() => setSoundEnabled(!soundEnabled)}

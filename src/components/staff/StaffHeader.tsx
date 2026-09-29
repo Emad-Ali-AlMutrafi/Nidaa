@@ -44,7 +44,7 @@ export function StaffHeader({
                 </span>
               </div>
               <p className="text-xs text-slate-400 font-medium">
-                مدرسة الأندلس الأهلية · البث المباشر
+                موقع Nidaa · البث المباشر
               </p>
             </div>
           </div>

@@ -862,7 +862,7 @@ app.get('/api/announcements/stream', async (_req: Request, res: Response) => {
 // 8. School Settings Endpoints (Persisted in public.settings table in Supabase)
 // ==============================================================================
 const DEFAULT_SCHOOL_SETTINGS = {
-  name: 'مدرسة الأندلس الأهلية',
+  name: 'موقع Nidaa',
   subTitle: 'نظام متابعة انصراف الطلاب المباشر',
   gates: [
     'البوابة الرئيسية',

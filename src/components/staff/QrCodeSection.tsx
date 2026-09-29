@@ -131,7 +131,7 @@ export function QrCodeSection({ parentUrl }: Props) {
               <School className="w-8 h-8" />
             </div>
             <div className="text-right">
-              <h1 className="text-2xl font-black text-slate-900">مدرسة الأندلس الأهلية</h1>
+              <h1 className="text-2xl font-black text-slate-900">موقع Nidaa</h1>
               <p className="text-sm font-bold text-slate-600">نظام المتابعة المباشرة لانصراف الطلاب</p>
             </div>
           </div>

@@ -21,7 +21,7 @@ export function ParentFooter({ onNavigateStaff }: Props) {
         </div>
 
         <div className="pt-2 flex items-center justify-between text-[11px] text-slate-400 border-t border-slate-100">
-          <span>جميع الحقوق محفوظة © مدرسة الأندلس الأهلية</span>
+          <span>جميع الحقوق محفوظة © موقع Nidaa</span>
           <button
             onClick={onNavigateStaff}
             type="button"
