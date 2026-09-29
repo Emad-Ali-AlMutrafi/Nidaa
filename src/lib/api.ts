@@ -457,6 +457,27 @@ export async function changePassword(
 
       const activeUserId = updatedAuth?.user?.id || storedUser?.id;
 
+      // Persist client-side completion immediately so background session check NEVER reverts
+      if (typeof window !== 'undefined') {
+        if (activeUserId) {
+          localStorage.setItem(`dismissal_pwd_completed_${activeUserId}`, 'true');
+          sessionStorage.setItem(`dismissal_pwd_completed_${activeUserId}`, 'true');
+        }
+        if (userEmail) {
+          localStorage.setItem(`dismissal_pwd_completed_${userEmail}`, 'true');
+          sessionStorage.setItem(`dismissal_pwd_completed_${userEmail}`, 'true');
+        }
+      }
+
+      // Also set metadata on the auth user directly
+      try {
+        await supabase.auth.updateUser({
+          data: { must_change_password: false },
+        });
+      } catch {
+        // ignore
+      }
+
       // 3. Mark must_change_password = false in profiles table
       try {
         await supabase.rpc('complete_password_change');
@@ -1030,12 +1051,27 @@ export async function checkCurrentSession(): Promise<{ isValid: boolean; user?: 
         return { isValid: false, error: 'تم تعطيل هذا الحساب' };
       }
 
+      const isLocallyCompleted =
+        (sessionData?.session?.user?.id && (
+          localStorage.getItem(`dismissal_pwd_completed_${sessionData.session.user.id}`) === 'true' ||
+          sessionStorage.getItem(`dismissal_pwd_completed_${sessionData.session.user.id}`) === 'true'
+        )) ||
+        (sessionData?.session?.user?.email && (
+          localStorage.getItem(`dismissal_pwd_completed_${sessionData.session.user.email.toLowerCase()}`) === 'true' ||
+          sessionStorage.getItem(`dismissal_pwd_completed_${sessionData.session.user.email.toLowerCase()}`) === 'true'
+        )) ||
+        (sessionData?.session?.user?.user_metadata?.must_change_password === false);
+
+      const storedUser = getStoredStaffUser();
+      const alreadyChanged = isLocallyCompleted || (storedUser?.must_change_password === false);
+      const mustChange = alreadyChanged ? false : Boolean(profile.must_change_password);
+
       const updatedUser: StaffUser = {
         id: profile.user_id,
         name: profile.full_name,
         role: profile.role,
         email: sessionData.session.user.email || '',
-        must_change_password: Boolean(profile.must_change_password),
+        must_change_password: mustChange,
         is_active: Boolean(profile.is_active),
       };
 

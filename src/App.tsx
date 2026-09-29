@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getStoredStaffUser, clearStaffSession, checkCurrentSession } from './lib/api';
+import { getStoredStaffUser, clearStaffSession, checkCurrentSession, saveStaffSession, getStoredStaffToken } from './lib/api';
 import { StaffUser } from './types/announcement';
 import { ParentPage } from './pages/ParentPage';
 import { LoginPage } from './pages/LoginPage';
@@ -43,7 +43,16 @@ export default function App() {
           navigateTo('/login');
         }
       } else if (res.user) {
-        setStaffUser((prev) => (prev ? { ...prev, ...res.user } : res.user!));
+        setStaffUser((prev) => {
+          if (!prev) return res.user!;
+          // Once must_change_password is false in the current session, NEVER revert it back to true
+          const mustChange = prev.must_change_password === false ? false : Boolean(res.user?.must_change_password);
+          return {
+            ...prev,
+            ...res.user,
+            must_change_password: mustChange,
+          };
+        });
       }
     });
 
@@ -106,8 +115,13 @@ export default function App() {
       <FirstLoginChangePassword
         user={staffUser}
         onSuccess={(updatedUser) => {
-          setStaffUser(updatedUser);
-          if (updatedUser.role === 'admin') {
+          const cleanUser: StaffUser = {
+            ...updatedUser,
+            must_change_password: false,
+          };
+          saveStaffSession(getStoredStaffToken() || 'token', cleanUser);
+          setStaffUser(cleanUser);
+          if (cleanUser.role === 'admin') {
             navigateTo('/admin');
           } else {
             navigateTo('/send');

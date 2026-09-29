@@ -51,10 +51,21 @@ export function FirstLoginChangePassword({ user, onSuccess, onLogout }: Props) {
     try {
       const res = await changePassword(trimmedCurrent, trimmedNew, user.email);
       if (res.success) {
-        const updated: StaffUser = res.user || {
+        const updated: StaffUser = {
           ...user,
+          ...(res.user || {}),
           must_change_password: false,
         };
+        if (typeof window !== 'undefined') {
+          if (user.id) {
+            localStorage.setItem(`dismissal_pwd_completed_${user.id}`, 'true');
+            sessionStorage.setItem(`dismissal_pwd_completed_${user.id}`, 'true');
+          }
+          if (user.email) {
+            localStorage.setItem(`dismissal_pwd_completed_${user.email.toLowerCase()}`, 'true');
+            sessionStorage.setItem(`dismissal_pwd_completed_${user.email.toLowerCase()}`, 'true');
+          }
+        }
         onSuccess(updated);
       } else {
         setError(res.error || 'تعذر تغيير كلمة المرور، يرجى التأكد من كلمة المرور الحالية');
