@@ -1370,6 +1370,64 @@ app.put('/api/school-info', requireActiveStaff, requireAdminRole, async (req: Au
   }
 });
 
+// Quick Announcements customization per school (stored in settings table)
+app.get('/api/quick-announcements', requireActiveStaff, async (req: AuthenticatedRequest, res: Response) => {
+  const profile = req.profile!;
+  const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+  const targetSchoolId = profile.is_super_admin && requestedSchoolId ? requestedSchoolId : profile.school_id;
+  const key = targetSchoolId ? `quick_announcements:${targetSchoolId}` : 'quick_announcements';
+
+  try {
+    const { data, error } = await supabaseClient!
+      .from('settings')
+      .select('value')
+      .eq('key', key)
+      .maybeSingle();
+
+    if (!error && Array.isArray(data?.value)) {
+      return res.json({ items: data.value });
+    }
+    return res.json({ items: null });
+  } catch {
+    return res.json({ items: null });
+  }
+});
+
+app.put('/api/quick-announcements', requireActiveStaff, async (req: AuthenticatedRequest, res: Response) => {
+  const profile = req.profile!;
+  const { items, schoolId } = req.body;
+
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: 'يجب وجود إعلان جاهز واحد على الأقل' });
+  }
+
+  const targetSchoolId =
+    profile.is_super_admin && typeof schoolId === 'string' && schoolId.trim()
+      ? schoolId.trim()
+      : profile.school_id;
+  const key = targetSchoolId ? `quick_announcements:${targetSchoolId}` : 'quick_announcements';
+
+  try {
+    const { error } = await supabaseAdmin!
+      .from('settings')
+      .upsert({
+        key,
+        value: items,
+        updated_at: new Date().toISOString(),
+        updated_by: req.user!.id,
+      });
+
+    if (error) {
+      return res.status(500).json({ error: 'تعذر حفظ الإعلانات الجاهزة' });
+    }
+
+    return res.json({ success: true, items });
+  } catch (err: unknown) {
+    const e = err as { message?: string };
+    return res.status(500).json({ error: e.message || 'حدث خطأ أثناء حفظ الإعلانات الجاهزة' });
+  }
+});
+
 // ==============================================================================
 // 9. Server Initialization
 // ==============================================================================

@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
-import { Announcement, AnnouncementType, ConnectionStatus, StaffUser, SenderAccount, UserRole, SchoolInfo, SchoolRecord } from '../types/announcement';
+import { Announcement, AnnouncementType, ConnectionStatus, StaffUser, SenderAccount, SchoolInfo, SchoolRecord, QuickAnnouncementItem } from '../types/announcement';
 import { getSupabaseClient, getSupabaseCredentials } from './supabase';
+import { QUICK_ANNOUNCEMENTS } from './quickAnnouncements';
 
 const STAFF_TOKEN_KEY = 'school_dismissal_staff_token';
 const STAFF_USER_KEY = 'school_dismissal_staff_user';
@@ -1709,4 +1710,123 @@ export async function deleteSender(id: string): Promise<{ success: boolean; erro
   } catch {
     return { success: false, error: 'فشل الاتصال بالخادم لحذف المرسل' };
   }
+}
+
+/**
+ * Fetch customizable quick announcements per school (Supabase settings -> localStorage -> defaults)
+ */
+export async function fetchQuickAnnouncements(schoolId?: string | null): Promise<QuickAnnouncementItem[]> {
+  const settingsKey = schoolId ? `quick_announcements:${schoolId}` : 'quick_announcements';
+  const localKey = `nidaa_quick_announcements_${schoolId || 'default'}`;
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('settings')
+        .select('value')
+        .eq('key', settingsKey)
+        .maybeSingle();
+
+      if (!error && Array.isArray(data?.value) && data.value.length > 0) {
+        if (typeof window !== 'undefined') {
+          localStorage.setItem(localKey, JSON.stringify(data.value));
+        }
+        return data.value as QuickAnnouncementItem[];
+      }
+    } catch {
+      // fallback
+    }
+  } else {
+    const token = getStoredStaffToken();
+    try {
+      const qs = schoolId ? `?schoolId=${encodeURIComponent(schoolId)}` : '';
+      const res = await fetch(`/api/quick-announcements${qs}`, {
+        headers: {
+          'Accept': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+        },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json.items) && json.items.length > 0) {
+          if (typeof window !== 'undefined') {
+            localStorage.setItem(localKey, JSON.stringify(json.items));
+          }
+          return json.items as QuickAnnouncementItem[];
+        }
+      }
+    } catch {
+      // fallback
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      const cached = localStorage.getItem(localKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed as QuickAnnouncementItem[];
+        }
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+
+  return QUICK_ANNOUNCEMENTS;
+}
+
+/**
+ * Save customizable quick announcements per school (persists to DB when authorized + localStorage)
+ */
+export async function saveQuickAnnouncements(
+  items: QuickAnnouncementItem[],
+  schoolId?: string | null
+): Promise<{ success: boolean; items: QuickAnnouncementItem[]; savedToDb: boolean }> {
+  const settingsKey = schoolId ? `quick_announcements:${schoolId}` : 'quick_announcements';
+  const localKey = `nidaa_quick_announcements_${schoolId || 'default'}`;
+
+  if (typeof window !== 'undefined') {
+    localStorage.setItem(localKey, JSON.stringify(items));
+  }
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { error } = await supabase
+        .from('settings')
+        .upsert({
+          key: settingsKey,
+          value: items,
+          updated_at: new Date().toISOString(),
+        });
+
+      if (!error) {
+        return { success: true, items, savedToDb: true };
+      }
+    } catch {
+      // fall through to Express or localStorage
+    }
+  }
+
+  const token = getStoredStaffToken();
+  try {
+    const res = await fetch('/api/quick-announcements', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ items, schoolId }),
+    });
+    if (res.ok) {
+      return { success: true, items, savedToDb: true };
+    }
+  } catch {
+    // localStorage already saved
+  }
+
+  return { success: true, items, savedToDb: false };
 }

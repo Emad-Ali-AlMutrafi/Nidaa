@@ -268,6 +268,9 @@ export function StaffPage({ user, onLogout, onOpenParentView, onNavigateAdmin }:
             <QuickAnnouncements
               onSelectQuick={handleSelectQuick}
               selectedId={selectedQuickId}
+              schoolId={effectiveSchoolId}
+              onSuccessNotice={(msg) => showFeedback('success', msg)}
+              onErrorNotice={(msg) => showFeedback('error', msg)}
             />
 
             {/* 3. Custom Announcement Composer */}
