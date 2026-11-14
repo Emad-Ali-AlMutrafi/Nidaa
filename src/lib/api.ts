@@ -1004,6 +1004,54 @@ export async function updateSenderName(
 }
 
 /**
+ * Transfer a sender / school admin to another school (Super Admin only)
+ */
+export async function updateSenderSchool(
+  id: string,
+  schoolId: string
+): Promise<{ success: boolean; school_id?: string; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ school_id: schoolId, updated_at: new Date().toISOString() })
+        .eq('user_id', id);
+
+      if (error) {
+        return { success: false, error: error.message || 'تعذر تحويل الحساب للمدرسة الجديدة' };
+      }
+
+      return { success: true, school_id: schoolId };
+    } catch (e: unknown) {
+      const err = e as { message?: string };
+      return { success: false, error: err.message || 'تعذر تحويل المدرسة' };
+    }
+  }
+
+  const token = getStoredStaffToken();
+  try {
+    const res = await fetch(`/api/admin/senders/${id}/school`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ school_id: schoolId }),
+    });
+
+    const json = await res.json();
+    if (!res.ok) {
+      return { success: false, error: json.error || 'تعذر نقل الحساب للمدرسة الجديدة' };
+    }
+
+    return { success: true, school_id: json.sender?.school_id || schoolId };
+  } catch {
+    return { success: false, error: 'فشل الاتصال بالخادم لنقل الحساب' };
+  }
+}
+
+/**
  * Compress and upload a school logo image.
  * Tries Supabase Storage (`school-logos` bucket) first; falls back gracefully to a compact Data URL
  * so logo selection always works even before Storage policies are manually configured.

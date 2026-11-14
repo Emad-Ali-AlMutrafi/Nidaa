@@ -734,6 +734,55 @@ app.patch('/api/admin/senders/:id/name', requireActiveStaff, requireAdminRole, a
   }
 });
 
+app.patch('/api/admin/senders/:id/school', requireActiveStaff, requireAdminRole, async (req: AuthenticatedRequest, res: Response) => {
+  if (!req.profile?.is_super_admin) {
+    return res.status(403).json({ error: 'فقط المشرف العام يمكنه نقل الحسابات بين المدارس' });
+  }
+
+  const { id } = req.params;
+  const { school_id } = req.body;
+
+  if (!school_id || typeof school_id !== 'string') {
+    return res.status(400).json({ error: 'الرجاء اختيار المدرسة المستهدفة' });
+  }
+
+  try {
+    const { data: schoolRow, error: schoolErr } = await supabaseAdmin!
+      .from('schools')
+      .select('id, name')
+      .eq('id', school_id)
+      .maybeSingle();
+
+    if (schoolErr || !schoolRow) {
+      return res.status(404).json({ error: 'المدرسة المختارة غير موجودة' });
+    }
+
+    const { error: profileError } = await supabaseAdmin!
+      .from('profiles')
+      .update({
+        school_id,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('user_id', id);
+
+    if (profileError) {
+      return res.status(500).json({ error: 'تعذر نقل الحساب إلى المدرسة الجديدة' });
+    }
+
+    return res.json({
+      success: true,
+      sender: {
+        id,
+        school_id,
+        school_name: schoolRow.name,
+      },
+    });
+  } catch (err: unknown) {
+    const e = err as { message?: string };
+    return res.status(500).json({ error: e.message || 'حدث خطأ أثناء تحويل المدرسة' });
+  }
+});
+
 app.delete('/api/admin/senders/:id', requireActiveStaff, requireAdminRole, async (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
 

@@ -1,6 +1,13 @@
 import { useState, useEffect } from 'react';
 import { SenderAccount, SchoolRecord } from '../../types/announcement';
-import { fetchSenders, toggleSenderStatus, resetSenderPassword, deleteSender, updateSenderName } from '../../lib/api';
+import {
+  fetchSenders,
+  toggleSenderStatus,
+  resetSenderPassword,
+  deleteSender,
+  updateSenderName,
+  updateSenderSchool,
+} from '../../lib/api';
 import { AddSenderModal } from './AddSenderModal';
 import {
   Users,
@@ -15,6 +22,7 @@ import {
   Clock,
   Pencil,
   Building2,
+  ArrowLeftRight,
 } from 'lucide-react';
 
 interface Props {
@@ -56,6 +64,39 @@ export function ManageSenders({
   const [editingSender, setEditingSender] = useState<SenderAccount | null>(null);
   const [editNameValue, setEditNameValue] = useState('');
   const [isUpdatingName, setIsUpdatingName] = useState(false);
+
+  // Transfer sender school state (Super Admin only)
+  const [transferringSender, setTransferringSender] = useState<SenderAccount | null>(null);
+  const [targetSchoolId, setTargetSchoolId] = useState('');
+  const [isTransferring, setIsTransferring] = useState(false);
+
+  const handleConfirmTransferSchool = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transferringSender || !targetSchoolId) return;
+    if (targetSchoolId === transferringSender.school_id) {
+      setTransferringSender(null);
+      return;
+    }
+
+    setIsTransferring(true);
+    try {
+      const res = await updateSenderSchool(transferringSender.id, targetSchoolId);
+      if (res.success) {
+        const targetSchool = schools.find((s) => s.id === targetSchoolId);
+        onSuccessNotice(
+          `تم نقل "${transferringSender.name}" إلى مدرسة "${targetSchool?.name || 'الجديدة'}" بنجاح`
+        );
+        setTransferringSender(null);
+        await loadSenders();
+      } else {
+        onErrorNotice(res.error || 'تعذر نقل الحساب إلى المدرسة المختارة');
+      }
+    } catch {
+      onErrorNotice('حدث خطأ أثناء الاتصال بالخادم');
+    } finally {
+      setIsTransferring(false);
+    }
+  };
 
   const handleConfirmUpdateName = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -376,7 +417,7 @@ export function ManageSenders({
                 </div>
 
                 {/* Sender Actions */}
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {/* Status Toggle Button */}
                   {sender.id !== currentUserId && !sender.is_super_admin && (sender.role !== 'admin' || isSuperAdmin) && (
                     <button
@@ -391,6 +432,24 @@ export function ManageSenders({
                     >
                       <Power className="w-3.5 h-3.5" />
                       <span>{sender.is_active ? 'تعطيل' : 'تفعيل'}</span>
+                    </button>
+                  )}
+
+                  {/* Transfer School Button (Super Admin only) */}
+                  {isSuperAdmin && schools.length > 1 && sender.id !== currentUserId && !sender.is_super_admin && (
+                    <button
+                      onClick={() => {
+                        setTransferringSender(sender);
+                        const fallbackSchool =
+                          schools.find((sch) => sch.id !== sender.school_id)?.id || schools[0]?.id || '';
+                        setTargetSchoolId(sender.school_id || fallbackSchool);
+                      }}
+                      type="button"
+                      className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100 flex items-center gap-1.5 transition-colors cursor-pointer"
+                      title="نقل الحساب إلى مدرسة أخرى"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5 text-blue-600" />
+                      <span>نقل المدرسة</span>
                     </button>
                   )}
 
@@ -565,6 +624,87 @@ export function ManageSenders({
                   className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm cursor-pointer disabled:opacity-50"
                 >
                   {isUpdatingName ? 'جاري الحفظ...' : 'حفظ التعديل'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Transfer School Modal */}
+      {transferringSender && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
+            <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ArrowLeftRight className="w-4 h-4 text-blue-600" />
+                <h3 className="text-base font-bold text-slate-900">
+                  تحويل الحساب إلى مدرسة أخرى
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTransferringSender(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmTransferSchool} className="p-5 space-y-4">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
+                <div>
+                  الحساب: <strong className="text-slate-900">{transferringSender.name}</strong>
+                </div>
+                <div className="font-mono text-slate-500" dir="ltr">
+                  {transferringSender.email}
+                </div>
+                {transferringSender.school_name && (
+                  <div>
+                    المدرسة الحالية: <strong className="text-blue-700">{transferringSender.school_name}</strong>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  اختر المدرسة الجديدة:
+                </label>
+                <select
+                  required
+                  value={targetSchoolId}
+                  onChange={(e) => setTargetSchoolId(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:border-blue-500 focus:bg-white outline-none"
+                >
+                  {schools.map((sch) => (
+                    <option key={sch.id} value={sch.id}>
+                      {sch.name} ({sch.slug === 'main' ? '/' : `/s/${sch.slug}`})
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-slate-500 mt-1.5">
+                  سيتم نقل صلاحية النشر لهذا الحساب فوراً إلى المدرسة المختارة وعزله عن المدرسة السابقة.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setTransferringSender(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={isTransferring || !targetSchoolId}
+                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {isTransferring ? 'جاري التحويل...' : 'تأكيد التحويل'}
                 </button>
               </div>
             </form>
