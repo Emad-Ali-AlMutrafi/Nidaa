@@ -166,7 +166,7 @@ export function AnnouncementComposer({
           rows={3}
           value={message}
           onChange={(e) => setMessage(e.target.value.slice(0, maxChars))}
-          placeholder="اكتب رسالة الإعلان هنا... مثلاً: بدأ انصراف طلاب الصف الثالث الابتدائي، يرجى التوجه للبوابة الشرقية."
+          placeholder="اكتب رسالة الإعلان هنا... مثلاً: بدأ انصراف طلاب المرحلة الثانوية، يرجى التوجه للبوابة الشرقية."
           className="w-full px-4 py-3 text-base text-slate-900 placeholder:text-slate-400 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all resize-y leading-relaxed font-medium"
         />
       </div>
