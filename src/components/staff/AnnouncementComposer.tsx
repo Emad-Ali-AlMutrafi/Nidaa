@@ -7,11 +7,12 @@ interface Props {
   initialMessage?: string;
   initialType?: AnnouncementType;
   initialGate?: string | null;
+  gates?: string[];
   onPreviewPublish: (message: string, type: AnnouncementType, gateName: string | null) => void;
   isPublishing: boolean;
 }
 
-const GATES = [
+const DEFAULT_GATES = [
   'البوابة الرئيسية',
   'البوابة رقم 2 (الساحة الشرقية)',
   'بوابة الروضة والصفوف المبكرة',
@@ -22,9 +23,11 @@ export function AnnouncementComposer({
   initialMessage = '',
   initialType = 'START',
   initialGate = null,
+  gates,
   onPreviewPublish,
   isPublishing,
 }: Props) {
+  const availableGates = gates && gates.length > 0 ? gates : DEFAULT_GATES;
   const [message, setMessage] = useState(initialMessage);
   const [type, setType] = useState<AnnouncementType>(initialType);
   const [gateName, setGateName] = useState<string | null>(initialGate);
@@ -128,7 +131,7 @@ export function AnnouncementComposer({
           >
             بدون بوابة محددة
           </button>
-          {GATES.map((g) => (
+          {availableGates.map((g) => (
             <button
               key={g}
               type="button"

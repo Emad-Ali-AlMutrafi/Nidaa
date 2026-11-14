@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { SenderAccount } from '../../types/announcement';
+import { SenderAccount, SchoolRecord } from '../../types/announcement';
 import { fetchSenders, toggleSenderStatus, resetSenderPassword, deleteSender, updateSenderName } from '../../lib/api';
 import { AddSenderModal } from './AddSenderModal';
 import {
@@ -13,20 +13,31 @@ import {
   Copy,
   Check,
   Clock,
-  AlertTriangle,
-  Info,
   Pencil,
+  Building2,
 } from 'lucide-react';
 
 interface Props {
   onSuccessNotice: (msg: string) => void;
   onErrorNotice: (msg: string) => void;
+  isSuperAdmin?: boolean;
+  schools?: SchoolRecord[];
+  selectedSchoolId?: string | null;
+  currentUserId?: string;
 }
 
-export function ManageSenders({ onSuccessNotice, onErrorNotice }: Props) {
+export function ManageSenders({
+  onSuccessNotice,
+  onErrorNotice,
+  isSuperAdmin = false,
+  schools = [],
+  selectedSchoolId = null,
+  currentUserId,
+}: Props) {
   const [senders, setSenders] = useState<SenderAccount[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [filterBySelectedSchool, setFilterBySelectedSchool] = useState(true);
 
   // Success alert showing temporary credentials right after creation
   const [newlyCreatedInfo, setNewlyCreatedInfo] = useState<{
@@ -68,10 +79,13 @@ export function ManageSenders({ onSuccessNotice, onErrorNotice }: Props) {
     }
   };
 
+  const effectiveFilterSchoolId =
+    isSuperAdmin && !filterBySelectedSchool ? null : selectedSchoolId;
+
   const loadSenders = async () => {
     setIsLoading(true);
     try {
-      const res = await fetchSenders();
+      const res = await fetchSenders(effectiveFilterSchoolId);
       if (res.senders) {
         setSenders(res.senders);
       } else if (res.error) {
@@ -86,7 +100,7 @@ export function ManageSenders({ onSuccessNotice, onErrorNotice }: Props) {
 
   useEffect(() => {
     loadSenders();
-  }, []);
+  }, [effectiveFilterSchoolId]);
 
   const handleToggleStatus = async (sender: SenderAccount) => {
     try {
@@ -261,16 +275,27 @@ export function ManageSenders({ onSuccessNotice, onErrorNotice }: Props) {
 
       {/* Senders List */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-sm font-bold text-slate-800">قائمة المرسلين والكادر المعتمد</h4>
-          <button
-            onClick={loadSenders}
-            type="button"
-            className="text-xs text-slate-500 hover:text-emerald-700 font-medium flex items-center gap-1 cursor-pointer"
-          >
-            <RotateCw className="w-3.5 h-3.5" />
-            <span>تحديث القائمة</span>
-          </button>
+          <div className="flex items-center gap-3">
+            {isSuperAdmin && schools.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setFilterBySelectedSchool((prev) => !prev)}
+                className="text-xs px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+              >
+                {filterBySelectedSchool ? 'عرض حسابات جميع المدارس' : 'تصفية حسب المدرسة المحددة'}
+              </button>
+            )}
+            <button
+              onClick={loadSenders}
+              type="button"
+              className="text-xs text-slate-500 hover:text-emerald-700 font-medium flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+              <span>تحديث القائمة</span>
+            </button>
+          </div>
         </div>
 
         {isLoading ? (
@@ -297,11 +322,18 @@ export function ManageSenders({ onSuccessNotice, onErrorNotice }: Props) {
 
                     {sender.role === 'admin' ? (
                       <span className="text-[11px] px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 font-bold">
-                        مشرف إداري (Admin)
+                        {sender.is_super_admin ? 'مشرف عام (Super Admin)' : 'مشرف مدرسة (Admin)'}
                       </span>
                     ) : (
                       <span className="text-[11px] px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-medium">
                         مرسل إعلانات (Sender)
+                      </span>
+                    )}
+
+                    {sender.school_name && (
+                      <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold border border-slate-200">
+                        <Building2 className="w-3 h-3 text-slate-500" />
+                        <span>{sender.school_name}</span>
                       </span>
                     )}
 
@@ -346,7 +378,7 @@ export function ManageSenders({ onSuccessNotice, onErrorNotice }: Props) {
                 {/* Sender Actions */}
                 <div className="flex items-center gap-2 shrink-0">
                   {/* Status Toggle Button */}
-                  {sender.role !== 'admin' && (
+                  {sender.id !== currentUserId && !sender.is_super_admin && (sender.role !== 'admin' || isSuperAdmin) && (
                     <button
                       onClick={() => handleToggleStatus(sender)}
                       type="button"
@@ -391,12 +423,12 @@ export function ManageSenders({ onSuccessNotice, onErrorNotice }: Props) {
                   </button>
 
                   {/* Delete Button */}
-                  {sender.role !== 'admin' && (
+                  {sender.id !== currentUserId && !sender.is_super_admin && (sender.role !== 'admin' || isSuperAdmin) && (
                     <button
                       onClick={() => handleDelete(sender)}
                       type="button"
                       className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                      title="حذف المرسل"
+                      title="حذف الحساب"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -412,10 +444,13 @@ export function ManageSenders({ onSuccessNotice, onErrorNotice }: Props) {
       <AddSenderModal
         isOpen={isAddModalOpen}
         onClose={() => setIsAddModalOpen(false)}
+        isSuperAdmin={isSuperAdmin}
+        schools={schools}
+        defaultSchoolId={selectedSchoolId}
         onSenderCreated={(newSender, tempPass) => {
-          setSenders((prev) => [newSender, ...prev]);
+          loadSenders();
           setNewlyCreatedInfo({ sender: newSender, tempPass });
-          onSuccessNotice(`تم إنشاء حساب المرسل "${newSender.name}" بنجاح.`);
+          onSuccessNotice(`تم إنشاء حساب "${newSender.name}" بنجاح.`);
         }}
       />
 

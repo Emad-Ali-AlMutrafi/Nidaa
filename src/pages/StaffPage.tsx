@@ -4,6 +4,7 @@ import {
   AnnouncementType,
   ConnectionStatus,
   QuickAnnouncementItem,
+  SchoolInfo,
   StaffUser,
 } from '../types/announcement';
 import {
@@ -13,6 +14,7 @@ import {
   endActiveAnnouncement,
   subscribeToAnnouncements,
   clearStaffSession,
+  fetchSchoolInfo,
 } from '../lib/api';
 import { StaffHeader } from '../components/staff/StaffHeader';
 import { CurrentAnnouncementCard } from '../components/staff/CurrentAnnouncementCard';
@@ -28,11 +30,26 @@ import { CheckCircle2, AlertCircle } from 'lucide-react';
 interface Props {
   user: StaffUser;
   onLogout: () => void;
-  onOpenParentView: () => void;
+  onOpenParentView: (slug?: string) => void;
   onNavigateAdmin?: () => void;
 }
 
+const DEFAULT_SCHOOL_INFO: SchoolInfo = {
+  name: 'موقع Nidaa',
+  subTitle: 'نظام متابعة انصراف الطلاب المباشر',
+  logoUrl: null,
+  gates: [
+    'البوابة الرئيسية',
+    'البوابة رقم 2 (الساحة الشرقية)',
+    'بوابة الروضة والصفوف المبكرة',
+    'بوابة مسار الحافلات',
+  ],
+};
+
 export function StaffPage({ user, onLogout, onOpenParentView, onNavigateAdmin }: Props) {
+  const [schoolInfo, setSchoolInfo] = useState<SchoolInfo>(DEFAULT_SCHOOL_INFO);
+  const [schoolReady, setSchoolReady] = useState(false);
+
   const [activeAnnouncement, setActiveAnnouncement] = useState<Announcement | null>(null);
   const [history, setHistory] = useState<Announcement[]>([]);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
@@ -63,15 +80,23 @@ export function StaffPage({ user, onLogout, onOpenParentView, onNavigateAdmin }:
     }, 4000);
   };
 
-  // 1. Initial data load
+  const effectiveSchoolId = schoolInfo.id ?? user.school_id ?? null;
+
+  // 1. Initial data load (school info + active announcement + history)
   useEffect(() => {
     let mounted = true;
 
     async function loadData() {
       try {
+        const info = await fetchSchoolInfo({ schoolId: user.school_id ?? null });
+        if (!mounted) return;
+        setSchoolInfo(info);
+        setSchoolReady(true);
+
+        const targetSchoolId = info.id ?? user.school_id ?? null;
         const [active, hist] = await Promise.all([
-          fetchActiveAnnouncement(),
-          fetchAnnouncementHistory(),
+          fetchActiveAnnouncement(targetSchoolId),
+          fetchAnnouncementHistory(targetSchoolId),
         ]);
         if (mounted) {
           setActiveAnnouncement(active);
@@ -91,24 +116,27 @@ export function StaffPage({ user, onLogout, onOpenParentView, onNavigateAdmin }:
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [user.school_id]);
 
-  // 2. Real-time sync for staff
+  // 2. Real-time sync for staff scoped by school
   useEffect(() => {
+    if (!schoolReady) return;
+
     const unsubscribe = subscribeToAnnouncements(
       (updatedAnnouncement) => {
         setActiveAnnouncement(updatedAnnouncement);
-        fetchAnnouncementHistory().then((h) => setHistory(h)).catch(() => {});
+        fetchAnnouncementHistory(effectiveSchoolId).then((h) => setHistory(h)).catch(() => {});
       },
       (status) => {
         setConnectionStatus(status);
-      }
+      },
+      effectiveSchoolId
     );
 
     return () => {
       unsubscribe();
     };
-  }, []);
+  }, [schoolReady, effectiveSchoolId]);
 
   // Handlers
   const handleSelectQuick = (item: QuickAnnouncementItem) => {
@@ -127,14 +155,14 @@ export function StaffPage({ user, onLogout, onOpenParentView, onNavigateAdmin }:
   const handleConfirmPublish = async () => {
     setIsPublishing(true);
     try {
-      const res = await publishAnnouncement(draftMessage, draftType, draftGate);
+      const res = await publishAnnouncement(draftMessage, draftType, draftGate, effectiveSchoolId);
       if (res.success && res.announcement) {
         setActiveAnnouncement(res.announcement);
         setIsConfirmModalOpen(false);
         setDraftMessage('');
         setSelectedQuickId(null);
         showFeedback('success', 'تم نشر الإعلان بنجاح ووصل لجميع أولياء الأمور');
-        const updatedHistory = await fetchAnnouncementHistory();
+        const updatedHistory = await fetchAnnouncementHistory(effectiveSchoolId);
         setHistory(updatedHistory);
       } else {
         showFeedback('error', res.error || 'تعذر نشر الإعلان، يرجى المحاولة ثانية');
@@ -149,11 +177,11 @@ export function StaffPage({ user, onLogout, onOpenParentView, onNavigateAdmin }:
   const handleEndAnnouncement = async () => {
     setIsEnding(true);
     try {
-      const res = await endActiveAnnouncement();
+      const res = await endActiveAnnouncement(effectiveSchoolId);
       if (res.success) {
         setActiveAnnouncement(null);
         showFeedback('success', 'تم إنهاء حالة الانصراف الحالية بنجاح');
-        const updatedHistory = await fetchAnnouncementHistory();
+        const updatedHistory = await fetchAnnouncementHistory(effectiveSchoolId);
         setHistory(updatedHistory);
       } else {
         showFeedback('error', res.error || 'تعذر إنهاء حالة الانصراف');
@@ -175,13 +203,16 @@ export function StaffPage({ user, onLogout, onOpenParentView, onNavigateAdmin }:
     showFeedback('success', 'تم تحميل نص الإعلان في مسودة النشر للتعديل');
   };
 
-  const parentUrl = typeof window !== 'undefined' ? `${window.location.origin}/` : '/';
+  const parentPath = schoolInfo.slug && schoolInfo.slug !== 'main' ? `/s/${schoolInfo.slug}` : '/';
+  const parentUrl = typeof window !== 'undefined' ? `${window.location.origin}${parentPath}` : parentPath;
 
   return (
     <div className="min-h-screen bg-slate-100/90 text-slate-900 pb-16 selection:bg-emerald-100">
       {/* Header */}
       <StaffHeader
         user={user}
+        schoolName={schoolInfo.name}
+        logoUrl={schoolInfo.logoUrl}
         connectionStatus={connectionStatus}
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -189,7 +220,7 @@ export function StaffPage({ user, onLogout, onOpenParentView, onNavigateAdmin }:
           clearStaffSession();
           onLogout();
         }}
-        onOpenParentView={onOpenParentView}
+        onOpenParentView={() => onOpenParentView(schoolInfo.slug)}
         onOpenChangePassword={() => setIsChangePasswordOpen(true)}
         onNavigateAdmin={onNavigateAdmin}
       />
@@ -244,6 +275,7 @@ export function StaffPage({ user, onLogout, onOpenParentView, onNavigateAdmin }:
               initialMessage={draftMessage}
               initialType={draftType}
               initialGate={draftGate}
+              gates={schoolInfo.gates}
               onPreviewPublish={handleOpenPreviewModal}
               isPublishing={isPublishing}
             />
@@ -260,6 +292,8 @@ export function StaffPage({ user, onLogout, onOpenParentView, onNavigateAdmin }:
         {/* Admin Manage Senders Tab */}
         {activeTab === 'senders' && user.role === 'admin' && (
           <ManageSenders
+            selectedSchoolId={effectiveSchoolId}
+            currentUserId={user.id}
             onSuccessNotice={(msg) => showFeedback('success', msg)}
             onErrorNotice={(msg) => showFeedback('error', msg)}
           />
@@ -267,7 +301,12 @@ export function StaffPage({ user, onLogout, onOpenParentView, onNavigateAdmin }:
 
         {/* QR Code Tab */}
         {activeTab === 'qr' && (
-          <QrCodeSection parentUrl={parentUrl} />
+          <QrCodeSection
+            parentUrl={parentUrl}
+            schoolName={schoolInfo.name}
+            subTitle={schoolInfo.subTitle}
+            logoUrl={schoolInfo.logoUrl}
+          />
         )}
       </main>
 

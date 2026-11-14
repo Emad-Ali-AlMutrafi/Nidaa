@@ -76,6 +76,20 @@ export interface Profile {
   role: UserRole;
   is_active: boolean;
   must_change_password: boolean;
+  school_id?: string | null;
+  is_super_admin?: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SchoolRecord {
+  id: string;
+  slug: string;
+  name: string;
+  sub_title: string;
+  logo_url?: string | null;
+  gates: string[];
+  is_active: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -88,6 +102,7 @@ export interface Announcement {
   created_at: string;
   created_by?: string | null;
   gate_name?: string | null;
+  school_id?: string | null;
 }
 
 // ==============================================================================
@@ -173,17 +188,25 @@ function requireAdminRole(req: AuthenticatedRequest, res: Response, next: NextFu
 }
 
 // ==============================================================================
-// 4. Real-time Server-Sent Events (SSE) Stream
+// 4. Real-time Server-Sent Events (SSE) Stream (Per-School Isolated)
 // ==============================================================================
-const sseClients = new Set<Response>();
+interface SseClient {
+  res: Response;
+  schoolId: string | null;
+}
+const sseClients = new Set<SseClient>();
 
-function broadcastAnnouncement(announcement: Announcement | null) {
+function broadcastAnnouncement(announcement: Announcement | null, targetSchoolId?: string | null) {
+  const effectiveSchoolId = announcement?.school_id ?? targetSchoolId ?? null;
   const payload = JSON.stringify({ announcement });
   const message = `event: announcement_update\ndata: ${payload}\n\n`;
 
   for (const client of sseClients) {
+    if (effectiveSchoolId && client.schoolId && client.schoolId !== effectiveSchoolId) {
+      continue;
+    }
     try {
-      client.write(message);
+      client.res.write(message);
     } catch {
       sseClients.delete(client);
     }
@@ -198,17 +221,24 @@ if (supabaseAdmin) {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'announcements' },
-        async () => {
+        async (payload) => {
           if (!supabaseAdmin) return;
-          const { data } = await supabaseAdmin
+          const changedRow = (payload.new || payload.old) as Partial<Announcement> | undefined;
+          const schoolId = changedRow?.school_id ?? null;
+
+          let query = supabaseAdmin
             .from('announcements')
             .select('*')
             .eq('is_active', true)
             .order('created_at', { ascending: false })
-            .limit(1)
-            .maybeSingle();
+            .limit(1);
 
-          broadcastAnnouncement(data || null);
+          if (schoolId) {
+            query = query.eq('school_id', schoolId);
+          }
+
+          const { data } = await query.maybeSingle();
+          broadcastAnnouncement((data as Announcement) || null, schoolId);
         }
       )
       .subscribe();
@@ -220,7 +250,7 @@ if (supabaseAdmin) {
 setInterval(() => {
   for (const client of sseClients) {
     try {
-      client.write(': ping\n\n');
+      client.res.write(': ping\n\n');
     } catch {
       sseClients.delete(client);
     }
@@ -280,6 +310,8 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
         email: authData.user.email,
         is_active: profile.is_active,
         must_change_password: profile.must_change_password,
+        school_id: profile.school_id ?? null,
+        is_super_admin: Boolean(profile.is_super_admin),
       },
     });
   } catch (err: unknown) {
@@ -427,19 +459,34 @@ app.get('/api/auth/me', requireActiveStaff, (req: AuthenticatedRequest, res: Res
       email: user.email,
       is_active: profile.is_active,
       must_change_password: profile.must_change_password,
+      school_id: profile.school_id ?? null,
+      is_super_admin: Boolean(profile.is_super_admin),
     },
   });
 });
 
 // ==============================================================================
-// 6. Admin Management of Senders (Fail-Closed, Supabase Only)
+// 6. Admin Management of Senders (Fail-Closed, Multi-School Isolated)
 // ==============================================================================
-app.get('/api/admin/senders', requireActiveStaff, requireAdminRole, async (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/admin/senders', requireActiveStaff, requireAdminRole, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { data: dbProfiles, error } = await supabaseAdmin!
+    const profile = req.profile!;
+    const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+
+    let query = supabaseAdmin!
       .from('profiles')
       .select('*')
       .order('created_at', { ascending: false });
+
+    if (profile.is_super_admin) {
+      if (requestedSchoolId) {
+        query = query.eq('school_id', requestedSchoolId);
+      }
+    } else if (profile.school_id) {
+      query = query.eq('school_id', profile.school_id);
+    }
+
+    const { data: dbProfiles, error } = await query;
 
     if (error) {
       return res.status(500).json({ error: 'تعذر استرجاع قائمة المرسلين من قاعدة البيانات' });
@@ -453,6 +500,15 @@ app.get('/api/admin/senders', requireActiveStaff, requireAdminRole, async (_req:
     const emailMap = new Map<string, string>();
     usersData?.users?.forEach((u) => emailMap.set(u.id, u.email || ''));
 
+    // Fetch school names map if schools table exists
+    const schoolNameMap = new Map<string, string>();
+    try {
+      const { data: schoolsList } = await supabaseAdmin!.from('schools').select('id, name');
+      schoolsList?.forEach((s: { id: string; name: string }) => schoolNameMap.set(s.id, s.name));
+    } catch {
+      // ignore if schools table not migrated yet
+    }
+
     const enriched = (dbProfiles || []).map((p: Profile) => ({
       id: p.user_id,
       name: p.full_name,
@@ -460,6 +516,9 @@ app.get('/api/admin/senders', requireActiveStaff, requireAdminRole, async (_req:
       role: p.role,
       is_active: p.is_active,
       must_change_password: p.must_change_password,
+      school_id: p.school_id ?? null,
+      school_name: p.school_id ? schoolNameMap.get(p.school_id) || null : null,
+      is_super_admin: Boolean(p.is_super_admin),
       created_at: p.created_at,
     }));
 
@@ -471,7 +530,8 @@ app.get('/api/admin/senders', requireActiveStaff, requireAdminRole, async (_req:
 });
 
 app.post('/api/admin/senders', requireActiveStaff, requireAdminRole, async (req: AuthenticatedRequest, res: Response) => {
-  const { name, email, temp_password, is_active } = req.body;
+  const { name, email, temp_password, is_active, role, school_id } = req.body;
+  const adminProfile = req.profile!;
 
   if (!name || typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ error: 'الرجاء إدخال اسم المرسل' });
@@ -486,6 +546,10 @@ app.post('/api/admin/senders', requireActiveStaff, requireAdminRole, async (req:
   }
 
   const normalizedEmail = email.trim().toLowerCase();
+  const targetRole: UserRole = adminProfile.is_super_admin && role === 'admin' ? 'admin' : 'sender';
+  const targetSchoolId = adminProfile.is_super_admin
+    ? school_id || adminProfile.school_id || null
+    : adminProfile.school_id || null;
 
   try {
     // 1. Create user via Supabase Auth Admin API (Server-Side)
@@ -504,21 +568,24 @@ app.post('/api/admin/senders', requireActiveStaff, requireAdminRole, async (req:
 
     const newUserId = authUser.user.id;
 
-    // 2. Insert profile with role = 'sender' strictly
+    // 2. Insert profile with assigned school_id & role
+    const profilePayload: Record<string, unknown> = {
+      user_id: newUserId,
+      full_name: name.trim(),
+      email: normalizedEmail,
+      role: targetRole,
+      is_active: is_active ?? true,
+      must_change_password: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    if (targetSchoolId) {
+      profilePayload.school_id = targetSchoolId;
+    }
+
     const { data: newProfile, error: profError } = await supabaseAdmin!
       .from('profiles')
-      .upsert(
-        {
-          user_id: newUserId,
-          full_name: name.trim(),
-          role: 'sender',
-          is_active: is_active ?? true,
-          must_change_password: true,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'user_id' }
-      )
+      .upsert(profilePayload, { onConflict: 'user_id' })
       .select()
       .single();
 
@@ -526,7 +593,6 @@ app.post('/api/admin/senders', requireActiveStaff, requireAdminRole, async (req:
       return res.status(500).json({ error: 'تعذر إنشاء الملف التعريفي في جدول profiles' });
     }
 
-    // Temporary password returned once to Admin UI, NEVER stored
     return res.status(201).json({
       success: true,
       sender: {
@@ -536,6 +602,7 @@ app.post('/api/admin/senders', requireActiveStaff, requireAdminRole, async (req:
         role: newProfile.role,
         is_active: newProfile.is_active,
         must_change_password: true,
+        school_id: newProfile.school_id ?? null,
         created_at: newProfile.created_at,
       },
     });
@@ -690,19 +757,41 @@ app.delete('/api/admin/senders/:id', requireActiveStaff, requireAdminRole, async
 });
 
 // ==============================================================================
-// 7. Announcement Endpoints (Strictly Database-backed, Fail-Closed)
+// 7. Announcement Endpoints (Strictly Database-backed, Per-School Isolated)
 // ==============================================================================
-app.get('/api/announcements/active', async (_req: Request, res: Response) => {
+async function resolveDefaultSchoolId(): Promise<string | null> {
+  if (!supabaseAdmin) return null;
+  try {
+    const { data } = await supabaseAdmin
+      .from('schools')
+      .select('id')
+      .eq('slug', 'main')
+      .maybeSingle();
+    return data?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+app.get('/api/announcements/active', async (req: Request, res: Response) => {
   if (!assertSupabaseConfigured(res)) return;
 
   try {
-    const { data, error } = await supabaseClient!
+    const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+    const effectiveSchoolId = requestedSchoolId || (await resolveDefaultSchoolId());
+
+    let query = supabaseClient!
       .from('announcements')
       .select('*')
       .eq('is_active', true)
       .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(1);
+
+    if (effectiveSchoolId) {
+      query = query.eq('school_id', effectiveSchoolId);
+    }
+
+    const { data, error } = await query.maybeSingle();
 
     if (error) {
       return res.status(500).json({ error: 'تعذر جلب الإعلان النشط من قاعدة البيانات' });
@@ -715,13 +804,26 @@ app.get('/api/announcements/active', async (_req: Request, res: Response) => {
   }
 });
 
-app.get('/api/announcements/history', requireActiveStaff, async (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/announcements/history', requireActiveStaff, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { data, error } = await supabaseClient!
+    const profile = req.profile!;
+    const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+    const effectiveSchoolId =
+      profile.is_super_admin && requestedSchoolId
+        ? requestedSchoolId
+        : profile.school_id || (await resolveDefaultSchoolId());
+
+    let query = supabaseAdmin!
       .from('announcements')
       .select('*')
       .order('created_at', { ascending: false })
       .limit(20);
+
+    if (effectiveSchoolId) {
+      query = query.eq('school_id', effectiveSchoolId);
+    }
+
+    const { data, error } = await query;
 
     if (error) {
       return res.status(500).json({ error: 'تعذر جلب سجل الإعلانات من قاعدة البيانات' });
@@ -739,8 +841,9 @@ app.post(
   requireActiveStaff,
   requirePasswordChanged,
   async (req: AuthenticatedRequest, res: Response) => {
-    const { message, type, gate_name } = req.body;
+    const { message, type, gate_name, school_id } = req.body;
     const user = req.user!;
+    const profile = req.profile!;
 
     if (!message || typeof message !== 'string' || !message.trim()) {
       return res.status(400).json({ error: 'الرجاء كتابة نص الإعلان أولاً' });
@@ -756,34 +859,50 @@ app.post(
       return res.status(400).json({ error: 'رسالة الإعلان يجب ألا تتجاوز 300 حرف' });
     }
 
+    const targetSchoolId =
+      profile.is_super_admin && school_id
+        ? String(school_id)
+        : profile.school_id || (await resolveDefaultSchoolId());
+
     try {
       // Execute atomic publish function or transaction
       const { data: rpcData, error: rpcError } = await supabaseAdmin!.rpc('publish_announcement', {
         p_message: trimmedMessage,
         p_type: type,
         p_gate_name: gate_name ? String(gate_name).trim() : null,
+        p_school_id: targetSchoolId || null,
       });
 
       if (!rpcError && rpcData) {
-        broadcastAnnouncement(rpcData);
+        broadcastAnnouncement(rpcData as Announcement, targetSchoolId);
         return res.status(201).json({ success: true, announcement: rpcData });
       }
 
-      // Fallback SQL execution if RPC function is not yet created
-      await supabaseAdmin!
+      // Fallback SQL execution
+      let deactivateQuery = supabaseAdmin!
         .from('announcements')
         .update({ is_active: false })
         .eq('is_active', true);
 
+      if (targetSchoolId) {
+        deactivateQuery = deactivateQuery.eq('school_id', targetSchoolId);
+      }
+      await deactivateQuery;
+
+      const insertPayload: Record<string, unknown> = {
+        message: trimmedMessage,
+        type,
+        is_active: true,
+        created_by: user.id,
+        gate_name: gate_name ? String(gate_name).trim() : null,
+      };
+      if (targetSchoolId) {
+        insertPayload.school_id = targetSchoolId;
+      }
+
       const { data: newRow, error: insertError } = await supabaseAdmin!
         .from('announcements')
-        .insert({
-          message: trimmedMessage,
-          type,
-          is_active: true,
-          created_by: user.id,
-          gate_name: gate_name ? String(gate_name).trim() : null,
-        })
+        .insert(insertPayload)
         .select()
         .single();
 
@@ -791,7 +910,7 @@ app.post(
         return res.status(500).json({ error: insertError?.message || 'تعذر نشر الإعلان في قاعدة البيانات' });
       }
 
-      broadcastAnnouncement(newRow);
+      broadcastAnnouncement(newRow as Announcement, targetSchoolId);
       return res.status(201).json({ success: true, announcement: newRow });
     } catch (err: unknown) {
       const e = err as { message?: string };
@@ -804,21 +923,37 @@ app.post(
   '/api/announcements/end',
   requireActiveStaff,
   requirePasswordChanged,
-  async (_req: AuthenticatedRequest, res: Response) => {
+  async (req: AuthenticatedRequest, res: Response) => {
+    const profile = req.profile!;
+    const requestedSchoolId = typeof req.body?.school_id === 'string' ? req.body.school_id : '';
+    const targetSchoolId =
+      profile.is_super_admin && requestedSchoolId
+        ? requestedSchoolId
+        : profile.school_id || (await resolveDefaultSchoolId());
+
     try {
-      const { error: rpcError } = await supabaseAdmin!.rpc('end_active_announcement');
+      const { error: rpcError } = await supabaseAdmin!.rpc('end_active_announcement', {
+        p_school_id: targetSchoolId || null,
+      });
+
       if (rpcError) {
-        const { error: updateError } = await supabaseAdmin!
+        let updateQuery = supabaseAdmin!
           .from('announcements')
           .update({ is_active: false })
           .eq('is_active', true);
+
+        if (targetSchoolId) {
+          updateQuery = updateQuery.eq('school_id', targetSchoolId);
+        }
+
+        const { error: updateError } = await updateQuery;
 
         if (updateError) {
           return res.status(500).json({ error: 'تعذر إنهاء حالة الانصراف في قاعدة البيانات' });
         }
       }
 
-      broadcastAnnouncement(null);
+      broadcastAnnouncement(null, targetSchoolId);
       return res.json({ success: true });
     } catch (err: unknown) {
       const e = err as { message?: string };
@@ -827,23 +962,31 @@ app.post(
   }
 );
 
-app.get('/api/announcements/stream', async (_req: Request, res: Response) => {
+app.get('/api/announcements/stream', async (req: Request, res: Response) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
 
+  const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+  const effectiveSchoolId = requestedSchoolId || (await resolveDefaultSchoolId());
+
   let activeAnnouncement: Announcement | null = null;
   if (supabaseClient) {
     try {
-      const { data } = await supabaseClient
+      let query = supabaseClient
         .from('announcements')
         .select('*')
         .eq('is_active', true)
         .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      activeAnnouncement = data || null;
+        .limit(1);
+
+      if (effectiveSchoolId) {
+        query = query.eq('school_id', effectiveSchoolId);
+      }
+
+      const { data } = await query.maybeSingle();
+      activeAnnouncement = (data as Announcement) || null;
     } catch {
       // ignore
     }
@@ -851,19 +994,21 @@ app.get('/api/announcements/stream', async (_req: Request, res: Response) => {
 
   res.write(`event: announcement_update\ndata: ${JSON.stringify({ announcement: activeAnnouncement })}\n\n`);
 
-  sseClients.add(res);
+  const client: SseClient = { res, schoolId: effectiveSchoolId };
+  sseClients.add(client);
 
-  _req.on('close', () => {
-    sseClients.delete(res);
+  req.on('close', () => {
+    sseClients.delete(client);
   });
 });
 
 // ==============================================================================
-// 8. School Settings Endpoints (Persisted in public.settings table in Supabase)
+// 8. Multi-School Endpoints & Legacy School Settings Endpoints
 // ==============================================================================
 const DEFAULT_SCHOOL_SETTINGS = {
   name: 'موقع Nidaa',
   subTitle: 'نظام متابعة انصراف الطلاب المباشر',
+  logoUrl: null as string | null,
   gates: [
     'البوابة الرئيسية',
     'البوابة رقم 2 (الساحة الشرقية)',
@@ -872,10 +1017,217 @@ const DEFAULT_SCHOOL_SETTINGS = {
   ],
 };
 
-app.get('/api/school-info', async (_req: Request, res: Response) => {
+// Public: Fetch active school by slug (for /s/:slug)
+app.get('/api/schools/by-slug/:slug', async (req: Request, res: Response) => {
   if (!assertSupabaseConfigured(res)) return;
 
+  const slug = String(req.params.slug || '').trim().toLowerCase();
+  if (!slug) {
+    return res.status(400).json({ error: 'معرف المدرسة غير صالح' });
+  }
+
   try {
+    const { data, error } = await supabaseClient!
+      .from('schools')
+      .select('*')
+      .eq('slug', slug)
+      .maybeSingle();
+
+    if (error || !data) {
+      return res.status(404).json({ error: 'لم يتم العثور على المدرسة المطلوبة' });
+    }
+
+    if (!data.is_active) {
+      return res.status(403).json({ error: 'صفحة هذه المدرسة معطلة حالياً' });
+    }
+
+    return res.json({ school: data });
+  } catch {
+    return res.status(500).json({ error: 'تعذر جلب بيانات المدرسة' });
+  }
+});
+
+// Admin: List schools (Super Admin sees all; School Admin sees own school)
+app.get('/api/schools', requireActiveStaff, async (req: AuthenticatedRequest, res: Response) => {
+  const profile = req.profile!;
+  try {
+    let query = supabaseAdmin!.from('schools').select('*').order('created_at', { ascending: true });
+    if (!profile.is_super_admin && profile.school_id) {
+      query = query.eq('id', profile.school_id);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      return res.status(500).json({ error: 'تعذر جلب قائمة المدارس' });
+    }
+    return res.json({ schools: data || [] });
+  } catch {
+    return res.status(500).json({ error: 'حدث خطأ أثناء جلب المدارس' });
+  }
+});
+
+// Super Admin: Create a new school
+app.post('/api/schools', requireActiveStaff, requireAdminRole, async (req: AuthenticatedRequest, res: Response) => {
+  const profile = req.profile!;
+  if (!profile.is_super_admin) {
+    return res.status(403).json({ error: 'صلاحيات مدير النظام العام مطلوبة لإضافة مدارس جديدة' });
+  }
+
+  const { name, slug, sub_title, logo_url, gates, is_active } = req.body;
+  if (!name || typeof name !== 'string' || !name.trim()) {
+    return res.status(400).json({ error: 'الرجاء إدخال اسم المدرسة' });
+  }
+
+  const cleanSlug = String(slug || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+  if (!cleanSlug || cleanSlug.length < 2) {
+    return res.status(400).json({ error: 'الرابط المختصر للمدرسة يجب أن يحتوي على حروف إنجليزية أو أرقام (حرفين على الأقل)' });
+  }
+
+  try {
+    const { data: created, error } = await supabaseAdmin!
+      .from('schools')
+      .insert({
+        name: name.trim(),
+        slug: cleanSlug,
+        sub_title: sub_title && typeof sub_title === 'string' && sub_title.trim()
+          ? sub_title.trim()
+          : DEFAULT_SCHOOL_SETTINGS.subTitle,
+        logo_url: logo_url || null,
+        gates: Array.isArray(gates) && gates.length > 0 ? gates : DEFAULT_SCHOOL_SETTINGS.gates,
+        is_active: typeof is_active === 'boolean' ? is_active : true,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      if (error.code === '23505') {
+        return res.status(409).json({ error: 'هذا الرابط المختصر (Slug) مستخدم بالفعل لمدرسة أخرى' });
+      }
+      return res.status(500).json({ error: error.message || 'تعذر إنشاء المدرسة' });
+    }
+
+    return res.status(201).json({ success: true, school: created });
+  } catch (err: unknown) {
+    const e = err as { message?: string };
+    return res.status(500).json({ error: e.message || 'حدث خطأ أثناء إنشاء المدرسة' });
+  }
+});
+
+// Update school settings & logo (Super Admin or School Admin for their own school)
+app.put('/api/schools/:id', requireActiveStaff, requireAdminRole, async (req: AuthenticatedRequest, res: Response) => {
+  const profile = req.profile!;
+  const schoolId = req.params.id;
+
+  if (!profile.is_super_admin && profile.school_id !== schoolId) {
+    return res.status(403).json({ error: 'غير مصرح لك بتعديل إعدادات مدرسة أخرى' });
+  }
+
+  const { name, slug, sub_title, logo_url, gates, is_active } = req.body;
+
+  try {
+    const updates: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (typeof name === 'string' && name.trim()) updates.name = name.trim();
+    if (typeof sub_title === 'string' && sub_title.trim()) updates.sub_title = sub_title.trim();
+    if (logo_url !== undefined) updates.logo_url = logo_url || null;
+    if (Array.isArray(gates)) updates.gates = gates.map((g) => String(g).trim()).filter(Boolean);
+    if (profile.is_super_admin && typeof is_active === 'boolean') updates.is_active = is_active;
+    if (profile.is_super_admin && typeof slug === 'string' && slug.trim()) {
+      const cleanSlug = slug
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      if (cleanSlug.length >= 2) updates.slug = cleanSlug;
+    }
+
+    const { data: updated, error } = await supabaseAdmin!
+      .from('schools')
+      .update(updates)
+      .eq('id', schoolId)
+      .select()
+      .single();
+
+    if (error) {
+      if (error.code === '23505') {
+        return res.status(409).json({ error: 'هذا الرابط المختصر مستخدم بالفعل لمدرسة أخرى' });
+      }
+      return res.status(500).json({ error: error.message || 'تعذر تحديث بيانات المدرسة' });
+    }
+
+    return res.json({ success: true, school: updated });
+  } catch (err: unknown) {
+    const e = err as { message?: string };
+    return res.status(500).json({ error: e.message || 'حدث خطأ أثناء تحديث المدرسة' });
+  }
+});
+
+// Super Admin: Delete a school (cannot delete 'main')
+app.delete('/api/schools/:id', requireActiveStaff, requireAdminRole, async (req: AuthenticatedRequest, res: Response) => {
+  const profile = req.profile!;
+  if (!profile.is_super_admin) {
+    return res.status(403).json({ error: 'صلاحيات مدير النظام العام مطلوبة لحذف مدرسة' });
+  }
+
+  const schoolId = req.params.id;
+  try {
+    const { data: existing } = await supabaseAdmin!
+      .from('schools')
+      .select('slug')
+      .eq('id', schoolId)
+      .maybeSingle();
+
+    if (existing?.slug === 'main') {
+      return res.status(400).json({ error: 'لا يمكن حذف المدرسة الرئيسية الافتراضية' });
+    }
+
+    const { error } = await supabaseAdmin!.from('schools').delete().eq('id', schoolId);
+    if (error) {
+      return res.status(500).json({ error: error.message || 'تعذر حذف المدرسة' });
+    }
+    return res.json({ success: true });
+  } catch (err: unknown) {
+    const e = err as { message?: string };
+    return res.status(500).json({ error: e.message || 'حدث خطأ أثناء حذف المدرسة' });
+  }
+});
+
+app.get('/api/school-info', async (req: Request, res: Response) => {
+  if (!assertSupabaseConfigured(res)) return;
+
+  const slugParam = typeof req.query.slug === 'string' ? req.query.slug.trim().toLowerCase() : '';
+  const schoolIdParam = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+
+  try {
+    // Try schools table first
+    let schoolQuery = supabaseClient!.from('schools').select('*');
+    if (schoolIdParam) {
+      schoolQuery = schoolQuery.eq('id', schoolIdParam);
+    } else if (slugParam) {
+      schoolQuery = schoolQuery.eq('slug', slugParam);
+    } else {
+      schoolQuery = schoolQuery.eq('slug', 'main');
+    }
+
+    const { data: schoolRow, error: schoolErr } = await schoolQuery.maybeSingle();
+    if (!schoolErr && schoolRow) {
+      return res.json({
+        id: schoolRow.id,
+        slug: schoolRow.slug,
+        name: schoolRow.name,
+        subTitle: schoolRow.sub_title,
+        logoUrl: schoolRow.logo_url || null,
+        gates: Array.isArray(schoolRow.gates) && schoolRow.gates.length > 0 ? schoolRow.gates : DEFAULT_SCHOOL_SETTINGS.gates,
+      });
+    }
+
+    // Legacy fallback to settings table
     const { data, error } = await supabaseClient!
       .from('settings')
       .select('value')
@@ -886,21 +1238,6 @@ app.get('/api/school-info', async (_req: Request, res: Response) => {
       return res.json(data.value);
     }
 
-    // If row doesn't exist yet, insert default settings via service role
-    if (supabaseAdmin) {
-      try {
-        await supabaseAdmin
-          .from('settings')
-          .upsert({
-            key: 'school_info',
-            value: DEFAULT_SCHOOL_SETTINGS,
-            updated_at: new Date().toISOString(),
-          });
-      } catch {
-        // ignore
-      }
-    }
-
     return res.json(DEFAULT_SCHOOL_SETTINGS);
   } catch {
     return res.json(DEFAULT_SCHOOL_SETTINGS);
@@ -908,10 +1245,47 @@ app.get('/api/school-info', async (_req: Request, res: Response) => {
 });
 
 app.put('/api/school-info', requireActiveStaff, requireAdminRole, async (req: AuthenticatedRequest, res: Response) => {
-  const { name, subTitle, gates } = req.body;
+  const { name, subTitle, logoUrl, gates, schoolId } = req.body;
   const user = req.user!;
+  const profile = req.profile!;
+
+  const targetSchoolId =
+    profile.is_super_admin && schoolId
+      ? String(schoolId)
+      : profile.school_id || (await resolveDefaultSchoolId());
 
   try {
+    if (targetSchoolId) {
+      const updates: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+      };
+      if (name && typeof name === 'string') updates.name = name.trim();
+      if (subTitle && typeof subTitle === 'string') updates.sub_title = subTitle.trim();
+      if (logoUrl !== undefined) updates.logo_url = logoUrl || null;
+      if (Array.isArray(gates)) updates.gates = gates.map((g) => String(g).trim()).filter(Boolean);
+
+      const { data: updatedSchool, error: schoolUpdateErr } = await supabaseAdmin!
+        .from('schools')
+        .update(updates)
+        .eq('id', targetSchoolId)
+        .select()
+        .maybeSingle();
+
+      if (!schoolUpdateErr && updatedSchool) {
+        return res.json({
+          success: true,
+          schoolInfo: {
+            id: updatedSchool.id,
+            slug: updatedSchool.slug,
+            name: updatedSchool.name,
+            subTitle: updatedSchool.sub_title,
+            logoUrl: updatedSchool.logo_url || null,
+            gates: updatedSchool.gates,
+          },
+        });
+      }
+    }
+
     const { data: currentData } = await supabaseClient!
       .from('settings')
       .select('value')
@@ -923,6 +1297,7 @@ app.put('/api/school-info', requireActiveStaff, requireAdminRole, async (req: Au
     const updatedSettings = {
       name: name && typeof name === 'string' ? name.trim() : currentSettings.name,
       subTitle: subTitle && typeof subTitle === 'string' ? subTitle.trim() : currentSettings.subTitle,
+      logoUrl: logoUrl !== undefined ? logoUrl : currentSettings.logoUrl || null,
       gates: Array.isArray(gates) ? gates.map((g) => String(g).trim()).filter(Boolean) : currentSettings.gates,
     };
 

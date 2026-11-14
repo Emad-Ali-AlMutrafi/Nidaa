@@ -1,18 +1,40 @@
-import { useState } from 'react';
-import { loginStaff } from '../lib/api';
-import { StaffUser } from '../types/announcement';
-import { School, Lock, Mail, ArrowRight, ShieldCheck, AlertCircle, Key } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { loginStaff, fetchSchoolBySlug } from '../lib/api';
+import { StaffUser, SchoolRecord } from '../types/announcement';
+import { School, Lock, Mail, ArrowRight, ShieldCheck, AlertCircle } from 'lucide-react';
 
 interface Props {
   onLoginSuccess: (user: StaffUser) => void;
-  onNavigateParent: () => void;
+  onNavigateParent: (slug?: string) => void;
+  schoolSlug?: string;
 }
 
-export function LoginPage({ onLoginSuccess, onNavigateParent }: Props) {
+export function LoginPage({ onLoginSuccess, onNavigateParent, schoolSlug }: Props) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [schoolBrand, setSchoolBrand] = useState<SchoolRecord | null>(null);
+
+  useEffect(() => {
+    const slugFromQuery =
+      schoolSlug ||
+      (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('school') || undefined : undefined);
+
+    if (!slugFromQuery) return;
+    let mounted = true;
+    fetchSchoolBySlug(slugFromQuery)
+      .then((res) => {
+        if (mounted && res.school) {
+          setSchoolBrand(res.school);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      mounted = false;
+    };
+  }, [schoolSlug]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,24 +65,34 @@ export function LoginPage({ onLoginSuccess, onNavigateParent }: Props) {
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
         {/* Back to Parent link */}
         <button
-          onClick={onNavigateParent}
+          onClick={() => onNavigateParent(schoolBrand?.slug)}
           type="button"
           className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-emerald-400 transition-colors mb-6 cursor-pointer"
         >
           <ArrowRight className="w-3.5 h-3.5" />
-          <span>العودة لشاشة أولياء الأمور الرئيسية</span>
+          <span>العودة لشاشة أولياء الأمور</span>
         </button>
 
         {/* Branding */}
         <div className="text-center">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white flex items-center justify-center mx-auto shadow-xl shadow-emerald-500/20 mb-4">
-            <School className="w-7 h-7" />
-          </div>
+          {schoolBrand?.logo_url ? (
+            <div className="w-16 h-16 rounded-2xl bg-white border border-slate-700 flex items-center justify-center mx-auto shadow-xl mb-4 p-1.5 overflow-hidden">
+              <img
+                src={schoolBrand.logo_url}
+                alt={schoolBrand.name}
+                className="w-full h-full object-contain rounded-xl"
+              />
+            </div>
+          ) : (
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white flex items-center justify-center mx-auto shadow-xl shadow-emerald-500/20 mb-4">
+              <School className="w-7 h-7" />
+            </div>
+          )}
           <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
             لوحة تحكم كادر المدرسة
           </h1>
           <p className="mt-2 text-xs sm:text-sm text-slate-400">
-            موقع Nidaa · نظام إعلانات الانصراف المباشر
+            {schoolBrand ? schoolBrand.name : 'موقع Nidaa'} · نظام إعلانات الانصراف المباشر
           </p>
         </div>
       </div>

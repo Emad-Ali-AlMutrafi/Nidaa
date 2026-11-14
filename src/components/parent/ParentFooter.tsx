@@ -2,9 +2,10 @@ import { Lock, Smartphone, HelpCircle } from 'lucide-react';
 
 interface Props {
   onNavigateStaff: () => void;
+  schoolName?: string;
 }
 
-export function ParentFooter({ onNavigateStaff }: Props) {
+export function ParentFooter({ onNavigateStaff, schoolName = 'موقع Nidaa' }: Props) {
   return (
     <footer className="mt-auto py-6 px-4 text-center border-t border-slate-200/60 bg-white/50 text-slate-500 text-xs">
       <div className="max-w-xl mx-auto space-y-3">
@@ -21,7 +22,7 @@ export function ParentFooter({ onNavigateStaff }: Props) {
         </div>
 
         <div className="pt-2 flex items-center justify-between text-[11px] text-slate-400 border-t border-slate-100">
-          <span>جميع الحقوق محفوظة © موقع Nidaa</span>
+          <span>جميع الحقوق محفوظة © {schoolName}</span>
           <button
             onClick={onNavigateStaff}
             type="button"

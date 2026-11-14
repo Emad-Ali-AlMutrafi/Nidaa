@@ -1,18 +1,36 @@
 import { useState, useEffect, useRef } from 'react';
-import { Announcement, ConnectionStatus } from '../types/announcement';
-import { fetchActiveAnnouncement, subscribeToAnnouncements } from '../lib/api';
+import { Announcement, ConnectionStatus, SchoolInfo } from '../types/announcement';
+import {
+  fetchActiveAnnouncement,
+  subscribeToAnnouncements,
+  fetchSchoolBySlug,
+  fetchSchoolInfo,
+} from '../lib/api';
 import { playAnnouncementChime } from '../lib/sound';
 import { ParentHeader } from '../components/parent/ParentHeader';
 import { AnnouncementCard } from '../components/parent/AnnouncementCard';
 import { EmptyState } from '../components/parent/EmptyState';
 import { ParentFooter } from '../components/parent/ParentFooter';
-import { ShieldCheck, Sparkles, RefreshCw } from 'lucide-react';
+import { Sparkles, AlertTriangle, ArrowRight } from 'lucide-react';
 
 interface Props {
   onNavigateStaff: () => void;
+  schoolSlug?: string;
+  onNavigateHome?: () => void;
 }
 
-export function ParentPage({ onNavigateStaff }: Props) {
+const DEFAULT_SCHOOL_INFO: SchoolInfo = {
+  name: 'موقع Nidaa',
+  subTitle: 'نظام متابعة انصراف الطلاب',
+  logoUrl: null,
+  gates: [],
+};
+
+export function ParentPage({ onNavigateStaff, schoolSlug, onNavigateHome }: Props) {
+  const [schoolInfo, setSchoolInfo] = useState<SchoolInfo>(DEFAULT_SCHOOL_INFO);
+  const [schoolReady, setSchoolReady] = useState(false);
+  const [schoolError, setSchoolError] = useState<string | null>(null);
+
   const [announcement, setAnnouncement] = useState<Announcement | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
   const [isLoading, setIsLoading] = useState(true);
@@ -22,19 +40,56 @@ export function ParentPage({ onNavigateStaff }: Props) {
 
   const prevAnnouncementIdRef = useRef<string | null>(null);
 
-  // 1. Initial page load: fetch current active announcement
+  // 1. Resolve school context (by /s/:slug or default '/' main school) and load initial announcement
   useEffect(() => {
     let mounted = true;
+    setIsLoading(true);
+    setSchoolReady(false);
+    setSchoolError(null);
+    setAnnouncement(null);
 
-    async function loadInitial() {
+    async function loadSchoolAndAnnouncement() {
       try {
-        const active = await fetchActiveAnnouncement();
+        let resolvedSchool: SchoolInfo = DEFAULT_SCHOOL_INFO;
+
+        if (schoolSlug) {
+          const res = await fetchSchoolBySlug(schoolSlug);
+          if (!mounted) return;
+
+          if (!res.school) {
+            if (schoolSlug.toLowerCase() === 'main') {
+              resolvedSchool = await fetchSchoolInfo();
+            } else {
+              setSchoolError(res.error || 'لم يتم العثور على صفحة هذه المدرسة أو تم تعطيلها');
+              setIsLoading(false);
+              return;
+            }
+          } else {
+            resolvedSchool = {
+              id: res.school.id,
+              slug: res.school.slug,
+              name: res.school.name,
+              subTitle: res.school.sub_title,
+              logoUrl: res.school.logo_url || null,
+              gates: res.school.gates || [],
+            };
+          }
+        } else {
+          resolvedSchool = await fetchSchoolInfo();
+        }
+
+        if (!mounted) return;
+        setSchoolInfo(resolvedSchool);
+        setSchoolReady(true);
+        document.title = `${resolvedSchool.name} - نظام متابعة انصراف الطلاب`;
+
+        const active = await fetchActiveAnnouncement(resolvedSchool.id ?? null);
         if (mounted) {
           setAnnouncement(active);
           prevAnnouncementIdRef.current = active?.id || null;
         }
       } catch (err) {
-        console.error('Failed to load initial active announcement:', err);
+        console.error('Failed to load school/announcement:', err);
       } finally {
         if (mounted) {
           setIsLoading(false);
@@ -42,19 +97,20 @@ export function ParentPage({ onNavigateStaff }: Props) {
       }
     }
 
-    loadInitial();
+    loadSchoolAndAnnouncement();
 
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [schoolSlug]);
 
-  // 2. Real-time subscription (Supabase Realtime or SSE)
+  // 2. Real-time subscription scoped to resolved school
   useEffect(() => {
+    if (!schoolReady || schoolError) return;
+
     const unsubscribe = subscribeToAnnouncements(
       (newAnnouncement) => {
         setAnnouncement((prev) => {
-          // If this is a new or updated announcement
           if (newAnnouncement && newAnnouncement.id !== prev?.id) {
             setIsNewHighlight(true);
             setTimeout(() => setIsNewHighlight(false), 3500);
@@ -68,18 +124,20 @@ export function ParentPage({ onNavigateStaff }: Props) {
       },
       (status) => {
         setConnectionStatus(status);
-      }
+      },
+      schoolInfo.id ?? null
     );
 
     return () => {
       unsubscribe();
     };
-  }, [soundEnabled]);
+  }, [soundEnabled, schoolReady, schoolError, schoolInfo.id]);
 
   const handleManualRefresh = async () => {
+    if (schoolError) return;
     setIsRefreshing(true);
     try {
-      const active = await fetchActiveAnnouncement();
+      const active = await fetchActiveAnnouncement(schoolInfo.id ?? null);
       setAnnouncement(active);
     } catch (e) {
       console.error('Manual refresh error:', e);
@@ -92,7 +150,9 @@ export function ParentPage({ onNavigateStaff }: Props) {
     <div className="min-h-screen flex flex-col bg-radial from-slate-50 to-slate-100/90 text-slate-900 selection:bg-emerald-100">
       {/* School Header */}
       <ParentHeader
-        schoolName="موقع Nidaa"
+        schoolName={schoolInfo.name}
+        subTitle={schoolInfo.subTitle}
+        logoUrl={schoolInfo.logoUrl}
         connectionStatus={connectionStatus}
         soundEnabled={soundEnabled}
         onToggleSound={() => setSoundEnabled(!soundEnabled)}
@@ -102,7 +162,27 @@ export function ParentPage({ onNavigateStaff }: Props) {
 
       {/* Main Announcement Viewport */}
       <main className="flex-1 max-w-2xl w-full mx-auto px-4 py-6 sm:py-10 flex flex-col justify-center">
-        {isLoading ? (
+        {schoolError ? (
+          <div className="w-full bg-white rounded-2xl border border-rose-200 shadow-md p-8 sm:p-10 text-center">
+            <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto mb-4">
+              <AlertTriangle className="w-7 h-7" />
+            </div>
+            <h2 className="text-xl font-bold text-slate-900 mb-2">
+              صفحة المدرسة غير متاحة
+            </h2>
+            <p className="text-sm text-slate-600 mb-6">{schoolError}</p>
+            {onNavigateHome && (
+              <button
+                type="button"
+                onClick={onNavigateHome}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+              >
+                <ArrowRight className="w-4 h-4" />
+                <span>العودة إلى الصفحة الرئيسية</span>
+              </button>
+            )}
+          </div>
+        ) : isLoading ? (
           <div className="w-full bg-white rounded-2xl border border-slate-200 shadow-md p-8 sm:p-12 text-center animate-pulse">
             <div className="w-12 h-12 bg-slate-200 rounded-full mx-auto mb-4" />
             <div className="h-6 bg-slate-200 rounded-md w-3/4 mx-auto mb-3" />
@@ -122,12 +202,12 @@ export function ParentPage({ onNavigateStaff }: Props) {
             </div>
           </div>
         ) : (
-          <EmptyState />
+          <EmptyState schoolName={schoolInfo.name} />
         )}
       </main>
 
       {/* Footer */}
-      <ParentFooter onNavigateStaff={onNavigateStaff} />
+      <ParentFooter onNavigateStaff={onNavigateStaff} schoolName={schoolInfo.name} />
     </div>
   );
 }

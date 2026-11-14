@@ -1,9 +1,12 @@
+import { useState, useEffect } from 'react';
 import { School, LogOut, ExternalLink, QrCode, MessageSquare, User, Users, KeyRound, ShieldCheck } from 'lucide-react';
 import { StaffUser, ConnectionStatus } from '../../types/announcement';
 import { ConnectionStatusBadge } from '../parent/ConnectionStatusBadge';
 
 interface Props {
   user: StaffUser;
+  schoolName?: string;
+  logoUrl?: string | null;
   connectionStatus: ConnectionStatus;
   activeTab: 'broadcast' | 'senders' | 'qr';
   onTabChange: (tab: 'broadcast' | 'senders' | 'qr') => void;
@@ -15,6 +18,8 @@ interface Props {
 
 export function StaffHeader({
   user,
+  schoolName = 'موقع Nidaa',
+  logoUrl = null,
   connectionStatus,
   activeTab,
   onTabChange,
@@ -24,6 +29,11 @@ export function StaffHeader({
   onNavigateAdmin,
 }: Props) {
   const isAdmin = user.role === 'admin';
+  const [logoError, setLogoError] = useState(false);
+
+  useEffect(() => {
+    setLogoError(false);
+  }, [logoUrl]);
 
   return (
     <header className="w-full bg-slate-900 text-white border-b border-slate-800 shadow-md sticky top-0 z-30">
@@ -31,9 +41,20 @@ export function StaffHeader({
         <div className="flex flex-wrap items-center justify-between gap-3">
           {/* Logo & School Title */}
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/20 shrink-0">
-              <School className="w-5 h-5" />
-            </div>
+            {logoUrl && !logoError ? (
+              <div className="w-10 h-10 rounded-xl bg-white border border-slate-700 flex items-center justify-center shadow-lg shrink-0 p-1 overflow-hidden">
+                <img
+                  src={logoUrl}
+                  alt={schoolName}
+                  onError={() => setLogoError(true)}
+                  className="w-full h-full object-contain rounded-lg"
+                />
+              </div>
+            ) : (
+              <div className="w-10 h-10 rounded-xl bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/20 shrink-0">
+                <School className="w-5 h-5" />
+              </div>
+            )}
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base sm:text-lg font-bold text-white leading-tight">
@@ -44,7 +65,7 @@ export function StaffHeader({
                 </span>
               </div>
               <p className="text-xs text-slate-400 font-medium">
-                موقع Nidaa · البث المباشر
+                {schoolName} · البث المباشر
               </p>
             </div>
           </div>

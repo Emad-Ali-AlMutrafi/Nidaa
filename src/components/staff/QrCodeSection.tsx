@@ -1,15 +1,28 @@
 import { useState, useEffect, useRef } from 'react';
 import QRCode from 'qrcode';
-import { QrCode, Download, Printer, Copy, Check, ExternalLink, School, Smartphone, ShieldCheck } from 'lucide-react';
+import { QrCode, Download, Printer, Copy, Check, School, Smartphone } from 'lucide-react';
 
 interface Props {
   parentUrl: string;
+  schoolName?: string;
+  subTitle?: string;
+  logoUrl?: string | null;
 }
 
-export function QrCodeSection({ parentUrl }: Props) {
+export function QrCodeSection({
+  parentUrl,
+  schoolName = 'موقع Nidaa',
+  subTitle = 'نظام المتابعة المباشرة لانصراف الطلاب',
+  logoUrl = null,
+}: Props) {
   const [dataUrl, setDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
+  const [logoError, setLogoError] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    setLogoError(false);
+  }, [logoUrl]);
 
   useEffect(() => {
     if (!parentUrl) return;
@@ -57,12 +70,23 @@ export function QrCodeSection({ parentUrl }: Props) {
       {/* Interactive QR Display Card */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 sm:p-8">
         <div className="max-w-xl mx-auto text-center">
-          <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto mb-3">
-            <QrCode className="w-6 h-6" />
-          </div>
+          {logoUrl && !logoError ? (
+            <div className="w-16 h-16 rounded-2xl bg-white border border-slate-200 flex items-center justify-center mx-auto mb-3 p-1.5 shadow-xs overflow-hidden">
+              <img
+                src={logoUrl}
+                alt={`شعار ${schoolName}`}
+                onError={() => setLogoError(true)}
+                className="w-full h-full object-contain rounded-lg"
+              />
+            </div>
+          ) : (
+            <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto mb-3">
+              <QrCode className="w-6 h-6" />
+            </div>
+          )}
 
           <h3 className="text-xl font-extrabold text-slate-900 mb-1">
-            رمز QR لأولياء الأمور
+            رمز QR لأولياء الأمور · {schoolName}
           </h3>
           <p className="text-sm text-slate-600 mb-6 font-medium">
             يستطيع ولي الأمر مسح هذا الرمز بكاميرا الجوال لمتابعة الإعلانات مباشرة دون تسجيل دخول أو تحميل تطبيق
@@ -73,7 +97,7 @@ export function QrCodeSection({ parentUrl }: Props) {
             {dataUrl ? (
               <img
                 src={dataUrl}
-                alt="رمز استجابة سريعة QR لمتابعة انصراف الطلاب"
+                alt={`رمز QR لمدرسة ${schoolName}`}
                 className="w-56 h-56 sm:w-64 sm:h-64 object-contain rounded-xl bg-white p-2 shadow-xs border border-slate-200"
               />
             ) : (
@@ -127,12 +151,22 @@ export function QrCodeSection({ parentUrl }: Props) {
       <div id="printable-qr-poster" className="hidden print:block text-center font-sans">
         <div className="border-4 border-slate-900 rounded-3xl p-10 max-w-xl mx-auto my-6 text-center">
           <div className="flex items-center justify-center gap-3 mb-4">
-            <div className="w-14 h-14 rounded-2xl bg-emerald-700 text-white flex items-center justify-center">
-              <School className="w-8 h-8" />
-            </div>
+            {logoUrl && !logoError ? (
+              <div className="w-16 h-16 rounded-2xl bg-white border-2 border-slate-200 flex items-center justify-center p-1 overflow-hidden">
+                <img
+                  src={logoUrl}
+                  alt={schoolName}
+                  className="w-full h-full object-contain rounded-lg"
+                />
+              </div>
+            ) : (
+              <div className="w-14 h-14 rounded-2xl bg-emerald-700 text-white flex items-center justify-center">
+                <School className="w-8 h-8" />
+              </div>
+            )}
             <div className="text-right">
-              <h1 className="text-2xl font-black text-slate-900">موقع Nidaa</h1>
-              <p className="text-sm font-bold text-slate-600">نظام المتابعة المباشرة لانصراف الطلاب</p>
+              <h1 className="text-2xl font-black text-slate-900">{schoolName}</h1>
+              <p className="text-sm font-bold text-slate-600">{subTitle}</p>
             </div>
           </div>
 

@@ -1,21 +1,41 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { createSender } from '../../lib/api';
-import { SenderAccount } from '../../types/announcement';
-import { UserPlus, X, RefreshCw, Copy, Check, ShieldCheck, AlertCircle } from 'lucide-react';
+import { SenderAccount, SchoolRecord } from '../../types/announcement';
+import { UserPlus, X, RefreshCw, ShieldCheck, AlertCircle } from 'lucide-react';
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
   onSenderCreated: (sender: SenderAccount, tempPasswordUsed: string) => void;
+  isSuperAdmin?: boolean;
+  schools?: SchoolRecord[];
+  defaultSchoolId?: string | null;
 }
 
-export function AddSenderModal({ isOpen, onClose, onSenderCreated }: Props) {
+export function AddSenderModal({
+  isOpen,
+  onClose,
+  onSenderCreated,
+  isSuperAdmin = false,
+  schools = [],
+  defaultSchoolId = null,
+}: Props) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [tempPassword, setTempPassword] = useState(() => generateRandomTempPassword());
   const [isActive, setIsActive] = useState<boolean>(true);
+  const [role, setRole] = useState<'sender' | 'admin'>('sender');
+  const [selectedSchoolId, setSelectedSchoolId] = useState<string>(defaultSchoolId || '');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (defaultSchoolId) {
+      setSelectedSchoolId(defaultSchoolId);
+    } else if (schools.length > 0 && !selectedSchoolId) {
+      setSelectedSchoolId(schools[0].id);
+    }
+  }, [defaultSchoolId, schools, isOpen]);
 
   function generateRandomTempPassword(): string {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -62,6 +82,8 @@ export function AddSenderModal({ isOpen, onClose, onSenderCreated }: Props) {
         email: trimmedEmail,
         temp_password: trimmedPass,
         is_active: isActive,
+        role: isSuperAdmin ? role : 'sender',
+        school_id: selectedSchoolId || defaultSchoolId || undefined,
       });
 
       if (res.success && res.sender) {
@@ -70,6 +92,7 @@ export function AddSenderModal({ isOpen, onClose, onSenderCreated }: Props) {
         setEmail('');
         setTempPassword(generateRandomTempPassword());
         setIsActive(true);
+        setRole('sender');
         onClose();
       } else {
         setError(res.error || 'تعذر إنشاء الحساب');
@@ -178,6 +201,42 @@ export function AddSenderModal({ isOpen, onClose, onSenderCreated }: Props) {
               ⚡ سيُلزم المرسل بتغيير هذه الكلمة فور تسجيل دخوله الأول قبل السماح له بالوصول لصفحة الإرسال.
             </p>
           </div>
+
+          {/* المدرسة والصلاحية (للمشرف العام فقط) */}
+          {isSuperAdmin && schools.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  المدرسة التابعة لها:
+                </label>
+                <select
+                  value={selectedSchoolId}
+                  onChange={(e) => setSelectedSchoolId(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm text-slate-900 focus:border-blue-500 outline-none"
+                >
+                  {schools.map((sch) => (
+                    <option key={sch.id} value={sch.id}>
+                      {sch.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  نوع الصلاحية:
+                </label>
+                <select
+                  value={role}
+                  onChange={(e) => setRole(e.target.value as 'sender' | 'admin')}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm text-slate-900 focus:border-blue-500 outline-none"
+                >
+                  <option value="sender">مرسل إعلانات (Sender)</option>
+                  <option value="admin">مشرف مدرسة (Admin)</option>
+                </select>
+              </div>
+            </div>
+          )}
 
           {/* الحالة */}
           <div>

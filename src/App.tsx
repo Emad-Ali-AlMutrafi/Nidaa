@@ -69,27 +69,30 @@ export default function App() {
     }
   };
 
+  const pathnameOnly = currentPath.split('?')[0] || '/';
+  const schoolMatch = pathnameOnly.match(/^\/s\/([a-zA-Z0-9-]+)\/?$/);
+
   // Route protection logic
   useEffect(() => {
     // 1. If trying to access /send or /admin without authenticated session -> /login
-    if ((currentPath === '/send' || currentPath === '/admin') && !staffUser) {
+    if ((pathnameOnly === '/send' || pathnameOnly === '/admin') && !staffUser) {
       navigateTo('/login');
     }
 
     // 2. Sender trying to access /admin -> unauthorized, redirect to /send
-    if (currentPath === '/admin' && staffUser && staffUser.role !== 'admin') {
+    if (pathnameOnly === '/admin' && staffUser && staffUser.role !== 'admin') {
       navigateTo('/send');
     }
 
     // 3. User on /login already authenticated and changed password
-    if (currentPath === '/login' && staffUser && !staffUser.must_change_password) {
+    if (pathnameOnly === '/login' && staffUser && !staffUser.must_change_password) {
       if (staffUser.role === 'admin') {
         navigateTo('/admin');
       } else {
         navigateTo('/send');
       }
     }
-  }, [currentPath, staffUser]);
+  }, [pathnameOnly, staffUser]);
 
   const handleLoginSuccess = (user: StaffUser) => {
     setStaffUser(user);
@@ -106,6 +109,14 @@ export default function App() {
     clearStaffSession();
     setStaffUser(null);
     navigateTo('/login');
+  };
+
+  const openSchoolParentView = (slug?: string) => {
+    if (slug && slug !== 'main') {
+      navigateTo(`/s/${slug}`);
+    } else {
+      navigateTo('/');
+    }
   };
 
   // Mandatory First Login Password Change Gate
@@ -133,21 +144,21 @@ export default function App() {
   }
 
   // Render based on current path
-  if (currentPath === '/login') {
+  if (pathnameOnly === '/login') {
     return (
       <LoginPage
         onLoginSuccess={handleLoginSuccess}
-        onNavigateParent={() => navigateTo('/')}
+        onNavigateParent={openSchoolParentView}
       />
     );
   }
 
-  if (currentPath === '/admin') {
+  if (pathnameOnly === '/admin') {
     if (!staffUser) {
       return (
         <LoginPage
           onLoginSuccess={handleLoginSuccess}
-          onNavigateParent={() => navigateTo('/')}
+          onNavigateParent={openSchoolParentView}
         />
       );
     }
@@ -158,7 +169,7 @@ export default function App() {
         <StaffPage
           user={staffUser}
           onLogout={handleLogout}
-          onOpenParentView={() => navigateTo('/')}
+          onOpenParentView={openSchoolParentView}
         />
       );
     }
@@ -168,17 +179,17 @@ export default function App() {
         user={staffUser}
         onLogout={handleLogout}
         onNavigateSend={() => navigateTo('/send')}
-        onNavigateParent={() => navigateTo('/')}
+        onNavigateParent={openSchoolParentView}
       />
     );
   }
 
-  if (currentPath === '/send') {
+  if (pathnameOnly === '/send') {
     if (!staffUser) {
       return (
         <LoginPage
           onLoginSuccess={handleLoginSuccess}
-          onNavigateParent={() => navigateTo('/')}
+          onNavigateParent={openSchoolParentView}
         />
       );
     }
@@ -186,13 +197,35 @@ export default function App() {
       <StaffPage
         user={staffUser}
         onLogout={handleLogout}
-        onOpenParentView={() => navigateTo('/')}
+        onOpenParentView={openSchoolParentView}
         onNavigateAdmin={() => navigateTo('/admin')}
       />
     );
   }
 
-  // Default is Parent view (Route: '/')
+  // Independent School Public View (Route: '/s/:slug')
+  if (schoolMatch) {
+    const slug = schoolMatch[1];
+    return (
+      <ParentPage
+        schoolSlug={slug}
+        onNavigateHome={() => navigateTo('/')}
+        onNavigateStaff={() => {
+          if (staffUser) {
+            if (staffUser.role === 'admin') {
+              navigateTo('/admin');
+            } else {
+              navigateTo('/send');
+            }
+          } else {
+            navigateTo(`/login?school=${encodeURIComponent(slug)}`);
+          }
+        }}
+      />
+    );
+  }
+
+  // Default is Main School Parent view (Route: '/')
   return (
     <ParentPage
       onNavigateStaff={() => {

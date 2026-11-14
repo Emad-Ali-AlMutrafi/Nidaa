@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { Announcement, AnnouncementType, ConnectionStatus, StaffUser, SenderAccount, UserRole, SchoolInfo } from '../types/announcement';
+import { Announcement, AnnouncementType, ConnectionStatus, StaffUser, SenderAccount, UserRole, SchoolInfo, SchoolRecord } from '../types/announcement';
 import { getSupabaseClient, getSupabaseCredentials } from './supabase';
 
 const STAFF_TOKEN_KEY = 'school_dismissal_staff_token';
@@ -34,19 +34,24 @@ export function clearStaffSession() {
 }
 
 /**
- * Fetch current active announcement
+ * Fetch current active announcement (optionally scoped by schoolId)
  */
-export async function fetchActiveAnnouncement(): Promise<Announcement | null> {
+export async function fetchActiveAnnouncement(schoolId?: string | null): Promise<Announcement | null> {
   const supabase = getSupabaseClient();
   if (supabase) {
     try {
-      const { data, error } = await supabase
+      let query = supabase
         .from('announcements')
         .select('*')
         .eq('is_active', true)
         .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+        .limit(1);
+
+      if (schoolId) {
+        query = query.eq('school_id', schoolId);
+      }
+
+      const { data, error } = await query.maybeSingle();
 
       if (error) {
         console.warn('Supabase fetch active announcement error, falling back:', error.message);
@@ -60,7 +65,8 @@ export async function fetchActiveAnnouncement(): Promise<Announcement | null> {
 
   // Fallback to Express backend
   try {
-    const res = await fetch('/api/announcements/active', {
+    const qs = schoolId ? `?schoolId=${encodeURIComponent(schoolId)}` : '';
+    const res = await fetch(`/api/announcements/active${qs}`, {
       headers: { 'Accept': 'application/json' },
     });
     if (!res.ok) throw new Error('Failed to fetch active announcement');
@@ -73,17 +79,23 @@ export async function fetchActiveAnnouncement(): Promise<Announcement | null> {
 }
 
 /**
- * Fetch announcement history (for staff dashboard)
+ * Fetch announcement history (for staff dashboard, optionally scoped by schoolId)
  */
-export async function fetchAnnouncementHistory(): Promise<Announcement[]> {
+export async function fetchAnnouncementHistory(schoolId?: string | null): Promise<Announcement[]> {
   const supabase = getSupabaseClient();
   if (supabase) {
     try {
-      const { data, error } = await supabase
+      let query = supabase
         .from('announcements')
         .select('*')
         .order('created_at', { ascending: false })
         .limit(20);
+
+      if (schoolId) {
+        query = query.eq('school_id', schoolId);
+      }
+
+      const { data, error } = await query;
 
       if (error) {
         console.warn('Supabase history fetch error, falling back:', error.message);
@@ -98,7 +110,8 @@ export async function fetchAnnouncementHistory(): Promise<Announcement[]> {
   // Fallback to Express backend
   const token = getStoredStaffToken();
   try {
-    const res = await fetch('/api/announcements/history', {
+    const qs = schoolId ? `?schoolId=${encodeURIComponent(schoolId)}` : '';
+    const res = await fetch(`/api/announcements/history${qs}`, {
       headers: {
         'Accept': 'application/json',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
@@ -114,42 +127,73 @@ export async function fetchAnnouncementHistory(): Promise<Announcement[]> {
 }
 
 /**
- * Publish a new announcement
+ * Publish a new announcement (optionally scoped to schoolId)
  */
 export async function publishAnnouncement(
   message: string,
   type: AnnouncementType,
-  gateName?: string | null
+  gateName?: string | null,
+  schoolId?: string | null
 ): Promise<{ success: boolean; announcement?: Announcement; error?: string }> {
   const trimmed = message.trim();
   if (!trimmed) {
     return { success: false, error: 'الرجاء كتابة نص الإعلان أولاً' };
   }
 
+  const storedUser = getStoredStaffUser();
+  const effectiveSchoolId = schoolId ?? storedUser?.school_id ?? null;
+
   const supabase = getSupabaseClient();
   if (supabase) {
     try {
-      // First attempt Supabase atomic RPC function
+      // First attempt Supabase atomic RPC function (4-param multi-school signature)
       const { data: rpcData, error: rpcError } = await supabase.rpc('publish_announcement', {
         p_message: trimmed,
         p_type: type,
         p_gate_name: gateName || null,
+        p_school_id: effectiveSchoolId,
       });
 
       if (!rpcError && rpcData) {
         return { success: true, announcement: rpcData as Announcement };
       }
 
-      // If RPC is not defined in Supabase yet, use transactional client operations
-      await supabase.from('announcements').update({ is_active: false }).eq('is_active', true);
+      // Backward-compatible 3-param RPC fallback if DB hasn't been migrated yet
+      if (!effectiveSchoolId) {
+        const { data: legacyRpcData, error: legacyRpcErr } = await supabase.rpc('publish_announcement', {
+          p_message: trimmed,
+          p_type: type,
+          p_gate_name: gateName || null,
+        });
+        if (!legacyRpcErr && legacyRpcData) {
+          return { success: true, announcement: legacyRpcData as Announcement };
+        }
+      }
+
+      // Direct transactional client fallback
+      let deactivateQuery = supabase
+        .from('announcements')
+        .update({ is_active: false })
+        .eq('is_active', true);
+
+      if (effectiveSchoolId) {
+        deactivateQuery = deactivateQuery.eq('school_id', effectiveSchoolId);
+      }
+      await deactivateQuery;
+
+      const insertPayload: Record<string, unknown> = {
+        message: trimmed,
+        type,
+        is_active: true,
+        gate_name: gateName || null,
+      };
+      if (effectiveSchoolId) {
+        insertPayload.school_id = effectiveSchoolId;
+      }
+
       const { data: insertData, error: insertError } = await supabase
         .from('announcements')
-        .insert({
-          message: trimmed,
-          type,
-          is_active: true,
-          gate_name: gateName || null,
-        })
+        .insert(insertPayload)
         .select()
         .single();
 
@@ -173,7 +217,12 @@ export async function publishAnnouncement(
         'Content-Type': 'application/json',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ message: trimmed, type, gate_name: gateName || null }),
+      body: JSON.stringify({
+        message: trimmed,
+        type,
+        gate_name: gateName || null,
+        school_id: effectiveSchoolId,
+      }),
     });
 
     const json = await res.json();
@@ -187,21 +236,39 @@ export async function publishAnnouncement(
 }
 
 /**
- * End the currently active announcement
+ * End the currently active announcement (optionally scoped to schoolId)
  */
-export async function endActiveAnnouncement(): Promise<{ success: boolean; error?: string }> {
+export async function endActiveAnnouncement(schoolId?: string | null): Promise<{ success: boolean; error?: string }> {
+  const storedUser = getStoredStaffUser();
+  const effectiveSchoolId = schoolId ?? storedUser?.school_id ?? null;
+
   const supabase = getSupabaseClient();
   if (supabase) {
     try {
-      const { error: rpcError } = await supabase.rpc('end_active_announcement');
+      const { error: rpcError } = await supabase.rpc('end_active_announcement', {
+        p_school_id: effectiveSchoolId,
+      });
       if (!rpcError) {
         return { success: true };
       }
 
-      const { error: updateError } = await supabase
+      if (!effectiveSchoolId) {
+        const { error: legacyErr } = await supabase.rpc('end_active_announcement');
+        if (!legacyErr) {
+          return { success: true };
+        }
+      }
+
+      let updateQuery = supabase
         .from('announcements')
         .update({ is_active: false })
         .eq('is_active', true);
+
+      if (effectiveSchoolId) {
+        updateQuery = updateQuery.eq('school_id', effectiveSchoolId);
+      }
+
+      const { error: updateError } = await updateQuery;
 
       if (!updateError) {
         return { success: true };
@@ -219,6 +286,7 @@ export async function endActiveAnnouncement(): Promise<{ success: boolean; error
         'Content-Type': 'application/json',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
       },
+      body: JSON.stringify({ school_id: effectiveSchoolId }),
     });
 
     const json = await res.json();
@@ -232,26 +300,31 @@ export async function endActiveAnnouncement(): Promise<{ success: boolean; error
 }
 
 /**
- * Unified Realtime Subscription
+ * Unified Realtime Subscription (Scoped by schoolId when provided)
  * Handles Supabase Realtime or Server-Sent Events (SSE) with auto-reconnect
  */
 export function subscribeToAnnouncements(
   onUpdate: (announcement: Announcement | null) => void,
-  onStatusChange: (status: ConnectionStatus) => void
+  onStatusChange: (status: ConnectionStatus) => void,
+  schoolId?: string | null
 ): () => void {
   const supabase = getSupabaseClient();
 
   if (supabase) {
     onStatusChange('connecting');
+    const channelName = `announcements-realtime-${schoolId || 'default'}`;
     const channel = supabase
-      .channel('announcements-realtime-channel')
+      .channel(channelName)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'announcements' },
         async (payload) => {
-          // Whenever an INSERT or UPDATE happens, fetch the authoritative latest active announcement
+          const changed = (payload.new || payload.old) as Partial<Announcement> | undefined;
+          if (schoolId && changed?.school_id && changed.school_id !== schoolId) {
+            return;
+          }
           try {
-            const active = await fetchActiveAnnouncement();
+            const active = await fetchActiveAnnouncement(schoolId);
             onUpdate(active);
           } catch {
             if (payload.new && (payload.new as Announcement).is_active) {
@@ -287,7 +360,8 @@ export function subscribeToAnnouncements(
     onStatusChange('connecting');
 
     try {
-      eventSource = new EventSource('/api/announcements/stream');
+      const qs = schoolId ? `?schoolId=${encodeURIComponent(schoolId)}` : '';
+      eventSource = new EventSource(`/api/announcements/stream${qs}`);
 
       eventSource.onopen = () => {
         onStatusChange('connected');
@@ -386,6 +460,8 @@ export async function loginStaff(
         email: authData.user.email || normalizedEmail,
         must_change_password: Boolean(profile.must_change_password),
         is_active: Boolean(profile.is_active),
+        school_id: profile.school_id ?? null,
+        is_super_admin: Boolean(profile.is_super_admin),
       };
 
       saveStaffSession(authData.session.access_token, staffUser);
@@ -584,25 +660,42 @@ export async function changePassword(
 }
 
 /**
- * Fetch all senders (Admin only)
+ * Fetch all senders (Admin only, optionally filtered by schoolId)
  */
-export async function fetchSenders(): Promise<{ senders: SenderAccount[]; error?: string }> {
+export async function fetchSenders(schoolId?: string | null): Promise<{ senders: SenderAccount[]; error?: string }> {
   const supabase = getSupabaseClient();
   if (supabase) {
     try {
-      const { data, error } = await supabase
+      let query = supabase
         .from('profiles')
         .select('*')
         .order('created_at', { ascending: false });
 
+      if (schoolId) {
+        query = query.eq('school_id', schoolId);
+      }
+
+      const { data, error } = await query;
+
       if (!error && data) {
+        const schoolNameMap = new Map<string, string>();
+        try {
+          const { data: schoolsList } = await supabase.from('schools').select('id, name');
+          schoolsList?.forEach((s: { id: string; name: string }) => schoolNameMap.set(s.id, s.name));
+        } catch {
+          // ignore if schools table not created yet
+        }
+
         const senders: SenderAccount[] = data.map((p) => ({
           id: p.user_id,
           name: p.full_name,
-          email: p.user_id,
+          email: p.email || p.user_id,
           role: p.role,
           is_active: p.is_active,
           must_change_password: p.must_change_password,
+          school_id: p.school_id ?? null,
+          school_name: p.school_id ? schoolNameMap.get(p.school_id) || null : null,
+          is_super_admin: Boolean(p.is_super_admin),
           created_at: p.created_at,
         }));
         return { senders };
@@ -614,7 +707,8 @@ export async function fetchSenders(): Promise<{ senders: SenderAccount[]; error?
 
   const token = getStoredStaffToken();
   try {
-    const res = await fetch('/api/admin/senders', {
+    const qs = schoolId ? `?schoolId=${encodeURIComponent(schoolId)}` : '';
+    const res = await fetch(`/api/admin/senders${qs}`, {
       headers: {
         'Accept': 'application/json',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
@@ -633,7 +727,7 @@ export async function fetchSenders(): Promise<{ senders: SenderAccount[]; error?
 }
 
 /**
- * Create a new sender account (Admin only)
+ * Create a new sender or school admin account (Admin only)
  * Supports direct Supabase client execution on Vercel without backend server
  */
 export async function createSender(data: {
@@ -642,16 +736,18 @@ export async function createSender(data: {
   temp_password: string;
   is_active: boolean;
   role?: 'admin' | 'sender';
+  school_id?: string | null;
 }): Promise<{ success: boolean; sender?: SenderAccount; error?: string }> {
   const normalizedEmail = data.email.trim().toLowerCase();
   const trimmedName = data.name.trim();
+  const storedUser = getStoredStaffUser();
+  const targetSchoolId = data.school_id ?? storedUser?.school_id ?? null;
 
   // 1. Try direct Supabase execution (works on Vercel without Node.js backend)
   const supabase = getSupabaseClient();
   if (supabase) {
     try {
       const { url, key } = getSupabaseCredentials();
-      // Ephemeral client without persisting session so admin's session remains untouched
       const ephemeralClient = createClient(url, key, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
@@ -679,22 +775,23 @@ export async function createSender(data: {
 
       const newUserId = signUpData.user.id;
 
-      // Insert profile record using admin client
+      const profilePayload: Record<string, unknown> = {
+        user_id: newUserId,
+        full_name: trimmedName,
+        email: normalizedEmail,
+        role: data.role || 'sender',
+        is_active: data.is_active ?? true,
+        must_change_password: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      if (targetSchoolId) {
+        profilePayload.school_id = targetSchoolId;
+      }
+
       const { data: newProfile, error: profErr } = await supabase
         .from('profiles')
-        .upsert(
-          {
-            user_id: newUserId,
-            full_name: trimmedName,
-            email: normalizedEmail,
-            role: data.role || 'sender',
-            is_active: data.is_active ?? true,
-            must_change_password: true,
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'user_id' }
-        )
+        .upsert(profilePayload, { onConflict: 'user_id' })
         .select()
         .single();
 
@@ -709,6 +806,7 @@ export async function createSender(data: {
         role: newProfile.role,
         is_active: newProfile.is_active,
         must_change_password: true,
+        school_id: newProfile.school_id ?? targetSchoolId,
         created_at: newProfile.created_at,
       };
 
@@ -732,6 +830,7 @@ export async function createSender(data: {
         ...data,
         email: normalizedEmail,
         name: trimmedName,
+        school_id: targetSchoolId,
       }),
     });
 
@@ -905,12 +1004,359 @@ export async function updateSenderName(
 }
 
 /**
- * Fetch school info and gates
+ * Compress and upload a school logo image.
+ * Tries Supabase Storage (`school-logos` bucket) first; falls back gracefully to a compact Data URL
+ * so logo selection always works even before Storage policies are manually configured.
  */
-export async function fetchSchoolInfo(): Promise<SchoolInfo> {
+export async function uploadSchoolLogo(
+  file: File,
+  schoolSlug?: string
+): Promise<{ success: boolean; logoUrl?: string; error?: string }> {
+  if (!file.type.startsWith('image/')) {
+    return { success: false, error: 'الرجاء اختيار ملف صورة صالح (PNG, JPG, WebP, SVG)' };
+  }
+
+  if (file.size > 5 * 1024 * 1024) {
+    return { success: false, error: 'حجم الصورة يجب ألا يتجاوز 5 ميجابايت' };
+  }
+
+  try {
+    const { blob, dataUrl } = await new Promise<{ blob: Blob; dataUrl: string }>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 256;
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) {
+              h = Math.round((h * maxDim) / w);
+              w = maxDim;
+            } else {
+              w = Math.round((w * maxDim) / h);
+              h = maxDim;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas context unavailable'));
+            return;
+          }
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const outDataUrl = canvas.toDataURL('image/png');
+          canvas.toBlob(
+            (b) => {
+              if (b) {
+                resolve({ blob: b, dataUrl: outDataUrl });
+              } else {
+                resolve({ blob: file, dataUrl: outDataUrl });
+              }
+            },
+            'image/png',
+            0.9
+          );
+        };
+        img.onerror = () => reject(new Error('تعذر قراءة الصورة'));
+        img.src = String(reader.result);
+      };
+      reader.onerror = () => reject(new Error('تعذر تحميل الملف'));
+      reader.readAsDataURL(file);
+    });
+
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        const safeSlug = (schoolSlug || 'school').replace(/[^a-z0-9-]/gi, '-').toLowerCase();
+        const filePath = `${safeSlug}-${Date.now()}.png`;
+        const { error: uploadErr } = await supabase.storage
+          .from('school-logos')
+          .upload(filePath, blob, {
+            contentType: 'image/png',
+            upsert: true,
+          });
+
+        if (!uploadErr) {
+          const { data: pub } = supabase.storage.from('school-logos').getPublicUrl(filePath);
+          if (pub?.publicUrl) {
+            return { success: true, logoUrl: pub.publicUrl };
+          }
+        }
+      } catch {
+        // Fallback to compact dataUrl
+      }
+    }
+
+    return { success: true, logoUrl: dataUrl };
+  } catch (e: unknown) {
+    const err = e as { message?: string };
+    return { success: false, error: err.message || 'تعذر معالجة صورة الشعار' };
+  }
+}
+
+/**
+ * Fetch an active school by its public slug (for /s/:slug)
+ */
+export async function fetchSchoolBySlug(slug: string): Promise<{ school: SchoolRecord | null; error?: string }> {
+  const cleanSlug = slug.trim().toLowerCase();
+  if (!cleanSlug) return { school: null, error: 'رابط المدرسة غير صالح' };
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('schools')
+        .select('*')
+        .eq('slug', cleanSlug)
+        .maybeSingle();
+
+      if (!error && data) {
+        if (!data.is_active) {
+          return { school: null, error: 'صفحة هذه المدرسة معطلة حالياً من قِبل الإدارة' };
+        }
+        return { school: data as SchoolRecord };
+      }
+    } catch {
+      // fallback
+    }
+  }
+
+  try {
+    const res = await fetch(`/api/schools/by-slug/${encodeURIComponent(cleanSlug)}`);
+    const json = await res.json();
+    if (!res.ok) {
+      return { school: null, error: json.error || 'لم يتم العثور على المدرسة' };
+    }
+    return { school: json.school || null };
+  } catch {
+    return { school: null, error: 'تعذر تحميل بيانات المدرسة' };
+  }
+}
+
+/**
+ * Fetch all schools (Super Admin sees all; School Admin sees own school)
+ */
+export async function fetchAllSchools(): Promise<{ schools: SchoolRecord[]; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('schools')
+        .select('*')
+        .order('created_at', { ascending: true });
+
+      if (!error && data) {
+        return { schools: data as SchoolRecord[] };
+      }
+    } catch {
+      // fallback
+    }
+  }
+
+  const token = getStoredStaffToken();
+  try {
+    const res = await fetch('/api/schools', {
+      headers: {
+        'Accept': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+      },
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      return { schools: [], error: json.error || 'تعذر جلب قائمة المدارس' };
+    }
+    return { schools: json.schools || [] };
+  } catch {
+    return { schools: [], error: 'فشل الاتصال بالخادم لجلب المدارس' };
+  }
+}
+
+/**
+ * Create a new school (Super Admin only)
+ */
+export async function createSchool(data: {
+  name: string;
+  slug: string;
+  sub_title?: string;
+  logo_url?: string | null;
+  gates?: string[];
+  is_active?: boolean;
+}): Promise<{ success: boolean; school?: SchoolRecord; error?: string }> {
+  const cleanSlug = data.slug
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+  if (!cleanSlug || cleanSlug.length < 2) {
+    return { success: false, error: 'الرابط المختصر للمدرسة يجب أن يكون بالإنجليزية (حرفين على الأقل)' };
+  }
+
+  const defaultGates = [
+    'البوابة الرئيسية',
+    'البوابة رقم 2 (الساحة الشرقية)',
+    'بوابة مسار الحافلات',
+  ];
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { data: created, error } = await supabase
+        .from('schools')
+        .insert({
+          name: data.name.trim(),
+          slug: cleanSlug,
+          sub_title: data.sub_title?.trim() || 'نظام متابعة انصراف الطلاب المباشر',
+          logo_url: data.logo_url || null,
+          gates: data.gates && data.gates.length > 0 ? data.gates : defaultGates,
+          is_active: data.is_active ?? true,
+        })
+        .select()
+        .single();
+
+      if (!error && created) {
+        return { success: true, school: created as SchoolRecord };
+      }
+      if (error?.code === '23505') {
+        return { success: false, error: 'هذا الرابط المختصر مستخدم بالفعل لمدرسة أخرى' };
+      }
+    } catch {
+      // fallback
+    }
+  }
+
+  const token = getStoredStaffToken();
+  try {
+    const res = await fetch('/api/schools', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ ...data, slug: cleanSlug }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      return { success: false, error: json.error || 'تعذر إنشاء المدرسة' };
+    }
+    return { success: true, school: json.school };
+  } catch {
+    return { success: false, error: 'فشل الاتصال بالخادم لإنشاء المدرسة' };
+  }
+}
+
+/**
+ * Update a school's settings or logo
+ */
+export async function updateSchool(
+  id: string,
+  data: Partial<Pick<SchoolRecord, 'name' | 'slug' | 'sub_title' | 'logo_url' | 'gates' | 'is_active'>>
+): Promise<{ success: boolean; school?: SchoolRecord; error?: string }> {
+  const updates: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+  if (data.name !== undefined) updates.name = data.name.trim();
+  if (data.sub_title !== undefined) updates.sub_title = data.sub_title.trim();
+  if (data.logo_url !== undefined) updates.logo_url = data.logo_url || null;
+  if (data.gates !== undefined) updates.gates = data.gates.map((g) => g.trim()).filter(Boolean);
+  if (data.is_active !== undefined) updates.is_active = data.is_active;
+  if (data.slug !== undefined) {
+    const cleanSlug = data.slug
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (cleanSlug.length >= 2) updates.slug = cleanSlug;
+  }
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { data: updated, error } = await supabase
+        .from('schools')
+        .update(updates)
+        .eq('id', id)
+        .select()
+        .single();
+
+      if (!error && updated) {
+        return { success: true, school: updated as SchoolRecord };
+      }
+      if (error?.code === '23505') {
+        return { success: false, error: 'هذا الرابط المختصر مستخدم بالفعل لمدرسة أخرى' };
+      }
+    } catch {
+      // fallback
+    }
+  }
+
+  const token = getStoredStaffToken();
+  try {
+    const res = await fetch(`/api/schools/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(updates),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      return { success: false, error: json.error || 'تعذر تحديث بيانات المدرسة' };
+    }
+    return { success: true, school: json.school };
+  } catch {
+    return { success: false, error: 'فشل الاتصال بالخادم لتحديث المدرسة' };
+  }
+}
+
+/**
+ * Delete a school (Super Admin only, cannot delete main)
+ */
+export async function deleteSchool(id: string): Promise<{ success: boolean; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { error } = await supabase.from('schools').delete().eq('id', id);
+      if (!error) return { success: true };
+    } catch {
+      // fallback
+    }
+  }
+
+  const token = getStoredStaffToken();
+  try {
+    const res = await fetch(`/api/schools/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: {
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+      },
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      return { success: false, error: json.error || 'تعذر حذف المدرسة' };
+    }
+    return { success: true };
+  } catch {
+    return { success: false, error: 'فشل الاتصال بالخادم لحذف المدرسة' };
+  }
+}
+
+/**
+ * Fetch school info and gates (supports schools table + legacy settings fallback)
+ */
+export async function fetchSchoolInfo(options?: {
+  schoolId?: string | null;
+  slug?: string | null;
+}): Promise<SchoolInfo> {
   const defaultInfo: SchoolInfo = {
     name: 'موقع Nidaa',
     subTitle: 'نظام متابعة انصراف الطلاب المباشر',
+    logoUrl: null,
     gates: [
       'البوابة الرئيسية',
       'البوابة رقم 2 (الساحة الشرقية)',
@@ -922,31 +1368,67 @@ export async function fetchSchoolInfo(): Promise<SchoolInfo> {
   const supabase = getSupabaseClient();
   if (supabase) {
     try {
-      const { data, error } = await supabase
-        .from('settings')
-        .select('value')
-        .eq('key', 'school_info')
-        .maybeSingle();
+      let schoolQuery = supabase.from('schools').select('*');
+      if (options?.schoolId) {
+        schoolQuery = schoolQuery.eq('id', options.schoolId);
+      } else if (options?.slug) {
+        schoolQuery = schoolQuery.eq('slug', options.slug.trim().toLowerCase());
+      } else {
+        schoolQuery = schoolQuery.eq('slug', 'main');
+      }
 
-      if (!error && data?.value) {
+      const { data: schoolRow, error: schoolErr } = await schoolQuery.maybeSingle();
+      if (!schoolErr && schoolRow) {
         return {
-          name: data.value.name || defaultInfo.name,
-          subTitle: data.value.subTitle || defaultInfo.subTitle,
-          gates: Array.isArray(data.value.gates) && data.value.gates.length > 0 ? data.value.gates : defaultInfo.gates,
+          id: schoolRow.id,
+          slug: schoolRow.slug,
+          name: schoolRow.name || defaultInfo.name,
+          subTitle: schoolRow.sub_title || defaultInfo.subTitle,
+          logoUrl: schoolRow.logo_url || null,
+          gates: Array.isArray(schoolRow.gates) && schoolRow.gates.length > 0 ? schoolRow.gates : defaultInfo.gates,
         };
       }
     } catch {
-      // fallback
+      // Fallback to settings table if schools table doesn't exist yet
+    }
+
+    if (!options?.slug && !options?.schoolId) {
+      try {
+        const { data, error } = await supabase
+          .from('settings')
+          .select('value')
+          .eq('key', 'school_info')
+          .maybeSingle();
+
+        if (!error && data?.value) {
+          return {
+            name: data.value.name || defaultInfo.name,
+            subTitle: data.value.subTitle || defaultInfo.subTitle,
+            logoUrl: data.value.logoUrl || null,
+            gates: Array.isArray(data.value.gates) && data.value.gates.length > 0 ? data.value.gates : defaultInfo.gates,
+          };
+        }
+      } catch {
+        // fallback
+      }
     }
   }
 
   try {
-    const res = await fetch('/api/school-info');
+    const params = new URLSearchParams();
+    if (options?.schoolId) params.set('schoolId', options.schoolId);
+    if (options?.slug) params.set('slug', options.slug);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+
+    const res = await fetch(`/api/school-info${qs}`);
     if (res.ok) {
       const data = await res.json();
       return {
+        id: data.id,
+        slug: data.slug,
         name: data.name || defaultInfo.name,
         subTitle: data.subTitle || defaultInfo.subTitle,
+        logoUrl: data.logoUrl || null,
         gates: Array.isArray(data.gates) && data.gates.length > 0 ? data.gates : defaultInfo.gates,
       };
     }
@@ -957,20 +1439,57 @@ export async function fetchSchoolInfo(): Promise<SchoolInfo> {
 }
 
 /**
- * Update school info and gates (Admin only)
+ * Update school info, logo, and gates (Admin only)
  */
 export async function updateSchoolInfo(data: {
   name?: string;
   subTitle?: string;
+  logoUrl?: string | null;
   gates?: string[];
-}): Promise<{ success: boolean; error?: string }> {
+  schoolId?: string | null;
+}): Promise<{ success: boolean; schoolInfo?: SchoolInfo; error?: string }> {
+  const storedUser = getStoredStaffUser();
+  const targetSchoolId = data.schoolId ?? storedUser?.school_id ?? null;
+
   const supabase = getSupabaseClient();
   if (supabase) {
     try {
-      const current = await fetchSchoolInfo();
+      if (targetSchoolId) {
+        const updates: Record<string, unknown> = {
+          updated_at: new Date().toISOString(),
+        };
+        if (data.name !== undefined && data.name.trim()) updates.name = data.name.trim();
+        if (data.subTitle !== undefined && data.subTitle.trim()) updates.sub_title = data.subTitle.trim();
+        if (data.logoUrl !== undefined) updates.logo_url = data.logoUrl || null;
+        if (Array.isArray(data.gates)) updates.gates = data.gates.map((g) => g.trim()).filter(Boolean);
+
+        const { data: updatedSchool, error: schoolErr } = await supabase
+          .from('schools')
+          .update(updates)
+          .eq('id', targetSchoolId)
+          .select()
+          .maybeSingle();
+
+        if (!schoolErr && updatedSchool) {
+          return {
+            success: true,
+            schoolInfo: {
+              id: updatedSchool.id,
+              slug: updatedSchool.slug,
+              name: updatedSchool.name,
+              subTitle: updatedSchool.sub_title,
+              logoUrl: updatedSchool.logo_url || null,
+              gates: updatedSchool.gates,
+            },
+          };
+        }
+      }
+
+      const current = await fetchSchoolInfo({ schoolId: targetSchoolId });
       const updated = {
         name: data.name && data.name.trim() ? data.name.trim() : current.name,
         subTitle: data.subTitle && data.subTitle.trim() ? data.subTitle.trim() : current.subTitle,
+        logoUrl: data.logoUrl !== undefined ? data.logoUrl : current.logoUrl || null,
         gates: Array.isArray(data.gates) ? data.gates.map((g) => g.trim()).filter(Boolean) : current.gates,
       };
 
@@ -985,7 +1504,7 @@ export async function updateSchoolInfo(data: {
       if (error) {
         return { success: false, error: error.message || 'تعذر حفظ إعدادات المدرسة' };
       }
-      return { success: true };
+      return { success: true, schoolInfo: updated };
     } catch (e: unknown) {
       const err = e as { message?: string };
       return { success: false, error: err.message || 'حدث خطأ أثناء حفظ الإعدادات' };
@@ -1000,7 +1519,7 @@ export async function updateSchoolInfo(data: {
         'Content-Type': 'application/json',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify(data),
+      body: JSON.stringify({ ...data, schoolId: targetSchoolId }),
     });
 
     const json = await res.json();
@@ -1008,7 +1527,7 @@ export async function updateSchoolInfo(data: {
       return { success: false, error: json.error || 'تعذر تحديث إعدادات المدرسة' };
     }
 
-    return { success: true };
+    return { success: true, schoolInfo: json.schoolInfo };
   } catch {
     return { success: false, error: 'فشل الاتصال بالخادم لتحديث إعدادات المدرسة' };
   }
@@ -1026,7 +1545,6 @@ export async function checkCurrentSession(): Promise<{ isValid: boolean; user?: 
     try {
       const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
       if (sessionErr || !sessionData?.session?.user) {
-        // If session is temporarily empty, check stored session before clearing
         const stored = getStoredStaffUser();
         if (stored) return { isValid: true, user: stored };
         clearStaffSession();
@@ -1073,6 +1591,8 @@ export async function checkCurrentSession(): Promise<{ isValid: boolean; user?: 
         email: sessionData.session.user.email || '',
         must_change_password: mustChange,
         is_active: Boolean(profile.is_active),
+        school_id: profile.school_id ?? null,
+        is_super_admin: Boolean(profile.is_super_admin),
       };
 
       saveStaffSession(sessionData.session.access_token, updatedUser);
