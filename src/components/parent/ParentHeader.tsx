@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
-import { School, Volume2, VolumeX, RotateCw } from 'lucide-react';
+import { School, Volume2, VolumeX, RotateCw, Bell, BellRing, BellOff } from 'lucide-react';
 import { ConnectionStatus } from '../../types/announcement';
+import { NotificationPermissionState } from '../../lib/notifications';
 import { ConnectionStatusBadge } from './ConnectionStatusBadge';
 
 interface Props {
@@ -10,6 +11,9 @@ interface Props {
   connectionStatus: ConnectionStatus;
   soundEnabled: boolean;
   onToggleSound: () => void;
+  notificationsEnabled?: boolean;
+  notificationPermission?: NotificationPermissionState;
+  onToggleNotifications?: () => void;
   onManualRefresh: () => void;
   isRefreshing?: boolean;
 }
@@ -21,6 +25,9 @@ export function ParentHeader({
   connectionStatus,
   soundEnabled,
   onToggleSound,
+  notificationsEnabled = false,
+  notificationPermission = 'default',
+  onToggleNotifications,
   onManualRefresh,
   isRefreshing = false,
 }: Props) {
@@ -29,6 +36,9 @@ export function ParentHeader({
   useEffect(() => {
     setLogoError(false);
   }, [logoUrl]);
+
+  const isNotifActive = notificationsEnabled && notificationPermission === 'granted';
+  const isNotifDenied = notificationPermission === 'denied';
 
   return (
     <header className="w-full bg-white border-b border-slate-200/80 shadow-xs sticky top-0 z-20">
@@ -60,14 +70,48 @@ export function ParentHeader({
         </div>
 
         {/* Status & Quick Actions */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <ConnectionStatusBadge status={connectionStatus} />
+
+          {/* Browser Push Notification Toggle */}
+          {notificationPermission !== 'unsupported' && onToggleNotifications && (
+            <button
+              onClick={onToggleNotifications}
+              type="button"
+              className={`relative p-2 rounded-lg text-xs font-medium border transition-colors flex items-center justify-center cursor-pointer ${
+                isNotifActive
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                  : isNotifDenied
+                  ? 'bg-rose-50 text-rose-600 border-rose-200 hover:bg-rose-100'
+                  : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+              }`}
+              title={
+                isNotifActive
+                  ? 'تم تفعيل تنبيهات المتصفح لهذه المدرسة (اضغط للإيقاف)'
+                  : isNotifDenied
+                  ? 'تنبيهات المتصفح محظورة من إعدادات المتصفح'
+                  : 'تفعيل تنبيهات المتصفح عند صدور إعلان جديد'
+              }
+              aria-label="تبديل تنبيهات المتصفح"
+            >
+              {isNotifActive ? (
+                <>
+                  <BellRing className="w-4 h-4 text-emerald-600" />
+                  <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white" />
+                </>
+              ) : isNotifDenied ? (
+                <BellOff className="w-4 h-4" />
+              ) : (
+                <Bell className="w-4 h-4" />
+              )}
+            </button>
+          )}
 
           {/* Sound Notification Chime Toggle */}
           <button
             onClick={onToggleSound}
             type="button"
-            className={`p-2 rounded-lg text-xs font-medium border transition-colors flex items-center justify-center ${
+            className={`p-2 rounded-lg text-xs font-medium border transition-colors flex items-center justify-center cursor-pointer ${
               soundEnabled
                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
                 : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'
@@ -86,7 +130,7 @@ export function ParentHeader({
           <button
             onClick={onManualRefresh}
             type="button"
-            className="p-2 rounded-lg text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 transition-colors"
+            className="p-2 rounded-lg text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 transition-colors cursor-pointer"
             title="تحديث البيانات يدوياً"
             aria-label="تحديث يدوي"
           >
